@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="28" viewBox="0 0 144 28" role="img" aria-labelledby="title">
+  <title id="title">Поддержать проект на DonationAlerts</title>
+  <rect x=".5" y=".5" width="143" height="27" rx="6" fill="#211611" stroke="#ed855b"/>
+  <path d="M14 20.25l-5.22-4.9a3.18 3.18 0 0 1 4.42-4.57l.8.8.8-.8a3.18 3.18 0 0 1 4.42 4.57z" fill="#ff9a71"/>
+  <text x="26" y="18" fill="#fff2eb" font-family="Verdana,Arial,sans-serif" font-size="11" font-weight="700">DonationAlerts</text>
+</svg>

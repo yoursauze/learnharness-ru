@@ -1,0 +1,11 @@
+{
+  "apiVersion": 1,
+  "id": "rich-code-blocks",
+  "name": "Наглядные блоки кода",
+  "version": "0.1.0",
+  "minAppVersion": "0.4.1",
+  "description": "Химические структуры, нотные записи и технические схемы из блоков кода SMILES, ABC и TikZ.",
+  "main": "main.js",
+  "backend": "backend.cjs",
+  "styles": "styles.css"
+}

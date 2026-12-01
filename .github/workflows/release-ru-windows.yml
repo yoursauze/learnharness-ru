@@ -1,0 +1,138 @@
+name: LearnHarness RU — Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing v<version> tag at this revision. Leave empty to build an artifact only.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-ru-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+      - name: Verify the requested source tag
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).version
+          if ($env:RELEASE_TAG -cne "v$version") { throw "Expected tag v$version." }
+          $tagCommit = git rev-parse --verify "refs/tags/$env:RELEASE_TAG^{commit}"
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $env:GITHUB_SHA) {
+            throw 'The tag must exist and point at this workflow revision.'
+          }
+      - run: npm.cmd ci
+      - run: npm.cmd run plugins:setup
+      - name: Test localization, setup, and learning on Windows
+        run: >-
+          node --import tsx --test
+          'tests/i18n*.test.*' 'tests/dictation*.test.*'
+          tests/settings.test.ts tests/settings-resolution.test.ts
+          tests/setup-dialog-interaction.test.tsx tests/render-update-settings.test.tsx
+          tests/render-activity-dock.test.tsx tests/render-md-blocks.test.tsx
+          tests/render-plan-block.test.tsx tests/keyboard-interaction-routing.test.tsx
+          tests/tool-content-presentation.test.tsx tests/extraction.test.ts
+        env:
+          NODE_ENV: test
+      - name: Test native renderers on Windows
+        run: npx.cmd --no-install electron --import tsx --test tests/pdf-native-render.test.ts tests/pdf-ops.test.ts tests/svg-native-render.test.ts tests/browser-service.test.ts
+        env:
+          NODE_ENV: test
+          ELECTRON_RUN_AS_NODE: "1"
+      - run: npm.cmd run build
+      - run: npm.cmd run typecheck
+      - run: node scripts/smoke-provider-runtime.mjs
+      - run: node scripts/build-server.mjs
+      - run: node scripts/smoke-server.mjs --electron --isolated
+      - name: Build the Russian installer
+        run: npx.cmd --no-install electron-builder --win --x64 --publish never
+      - name: Check packaged providers with host Node
+        run: node scripts/smoke-provider-runtime.mjs --standalone dist/win-unpacked/resources/server/standalone
+      - name: Check packaged providers with Electron
+        run: node scripts/smoke-provider-runtime.mjs --standalone dist/win-unpacked/resources/server/standalone --runtime dist/win-unpacked/LearnHarness-RU.exe
+      - name: Check the packaged demo runtime
+        run: node scripts/smoke-demo-runtime.mjs --standalone dist/win-unpacked/resources/server/standalone --runtime dist/win-unpacked/LearnHarness-RU.exe --browser
+      - name: Install and verify the resulting Windows package
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath 'dist' -Filter 'LearnHarness-RU-*-x64-setup.exe' -File)
+          if ($installers.Count -ne 1 -or $installers[0].Length -eq 0) { throw 'Expected one nonempty x64 installer.' }
+          $installer = $installers[0]
+          $testInstallation = Join-Path $env:RUNNER_TEMP 'learnharness-ru-install'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$testInstallation" -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "NSIS failed with exit code $($process.ExitCode)." }
+          foreach ($file in @('LearnHarness-RU.exe', 'locales/ru.pak', 'resources/licenses/AGPL-3.0.txt', 'resources/server/standalone/server.js')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $testInstallation $file) -PathType Leaf)) {
+              throw "The installation is missing $file."
+            }
+          }
+          if (Test-Path -LiteralPath (Join-Path $testInstallation 'resources/app-update.yml')) {
+            throw 'A standalone RU build must have no automatic update feed.'
+          }
+          foreach ($extra in @('tests', '.git', '.github')) {
+            if (Test-Path -LiteralPath (Join-Path $testInstallation "resources/server/standalone/$extra")) { throw "Installed bundle contains $extra." }
+          }
+          node scripts/smoke-ru-desktop.mjs (Join-Path $testInstallation 'LearnHarness-RU.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Russian desktop smoke failed.' }
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $releaseDir = Join-Path (Get-Location) 'dist/release'
+          New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+          $releaseName = 'LearnHarness-RU-x64-setup.exe'
+          Copy-Item -LiteralPath $installer.FullName -Destination (Join-Path $releaseDir $releaseName)
+          [IO.File]::WriteAllText((Join-Path $releaseDir 'SHA256SUMS.txt'), "$hash  $releaseName`n", [Text.Encoding]::ASCII)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: learnharness-ru-windows-x64
+          if-no-files-found: error
+          path: |
+            dist/release/LearnHarness-RU-x64-setup.exe
+            dist/release/SHA256SUMS.txt
+
+  prepare-draft:
+    if: inputs.release_tag != ''
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: learnharness-ru-windows-x64
+          path: release-files
+      - name: Create a draft for the verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          cd release-files
+          sha256sum --check SHA256SUMS.txt
+          tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)
+          test "$tag_commit" = "$GITHUB_SHA"
+          gh release create "$RELEASE_TAG" LearnHarness-RU-x64-setup.exe SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "LearnHarness RU $RELEASE_TAG" \
+            --notes "Неофициальная русская сборка Windows x64. [Исходники этой сборки]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$RELEASE_TAG) доступны под AGPL-3.0."

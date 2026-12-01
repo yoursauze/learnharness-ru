@@ -1,0 +1,11 @@
+{
+  "apiVersion": 1,
+  "id": "drawing-pad",
+  "name": "Рисование",
+  "version": "0.1.0",
+  "minAppVersion": "0.4.1",
+  "description": "Рисуйте поверх копии вопроса и прикладывайте рисунок к ответу.",
+  "main": "main.js",
+  "backend": "backend.cjs",
+  "styles": "styles.css"
+}
