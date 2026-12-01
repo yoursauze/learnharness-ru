@@ -89,6 +89,7 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 	const context = createContext({
 		require: (id: string) => {
 			if (id === "electron") return electron;
+			if (id === "node:path") return path.posix;
 			// The actual dev readiness helper is tested separately; keep this
 			// updater shell fixture entirely offline and already ready.
 			if (id === "./dev-server-readiness.cjs") return { waitForDevServer: async () => {} };
@@ -121,7 +122,11 @@ function fixture({ packaged = true, updaterMissing = false } = {}) {
 		window: () => new FakeWindow(),
 		state: () => JSON.parse(JSON.stringify(run("updateState"))),
 		check: async (manual = false) => { run(`checkForUpdates({ manual: ${manual} })`); await Promise.resolve(); await Promise.resolve(); },
-		menuCheck: () => menu[0]!.submenu!.find(item => item.label === "Check for Updates…")!.click!(),
+		menuCheck: () => {
+			const item = menu[0]?.submenu?.find(item => item.label === "Проверить обновления…");
+			assert.ok(item?.click, "the Russian update item has a click handler");
+			item.click();
+		},
 	};
 }
 

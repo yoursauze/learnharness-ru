@@ -40,6 +40,8 @@ const SLACK = 0.5; // px: sub-pixel rounding between measure and render
 const FIXTURE_CHAT = "chat_mv27rrra_feff23b6";
 const HARD_CHAT = "chat_smoke671_hardtitles";
 const PENDING_CHAT = "chat_smoke671_pending";
+const PLAN_DIAGRAM = 'svg[data-testid="plan-diagram"]';
+const FULL_PLAN_DIAGRAM = `[data-testid="plan-block-full"] ${PLAN_DIAGRAM}`;
 const HARD_TITLES = [
 	"傅里叶变换的直观理解与实际应用",
 	"フーリエ変換、直感的な理解。応用編",
@@ -153,7 +155,7 @@ async function startServer(data) {
 }
 
 async function stopServer() {
-	if (!server || server.exitCode !== null) return;
+	if (!server || server.exitCode !== null || server.signalCode !== null) return;
 	const exited = once(server, "exit");
 	server.kill("SIGTERM");
 	const timer = setTimeout(() => server.kill("SIGKILL"), 5000);
@@ -169,9 +171,9 @@ async function settle(page) {
 
 /** Every label line of every plan diagram under `scope`: width + vertical ink vs its box. */
 async function measureLabels(page, scope) {
-	return page.evaluate((scopeSel) => {
+	return page.evaluate((diagramSelector) => {
 		const rows = [];
-		document.querySelectorAll(`${scopeSel} svg[aria-label="Plan diagram"]`).forEach((svg, diagram) => {
+		document.querySelectorAll(diagramSelector).forEach((svg, diagram) => {
 			for (const g of svg.querySelectorAll("[data-testid^=plan-node-]")) {
 				const rect = g.querySelector("rect");
 				const W = Number(rect.getAttribute("width"));
@@ -183,7 +185,7 @@ async function measureLabels(page, scope) {
 			}
 		});
 		return rows;
-	}, scope);
+	}, `${scope} ${PLAN_DIAGRAM}`);
 }
 
 function check(label, rows, size = null) {
@@ -232,7 +234,7 @@ function lineBreakProblems(rows) {
 
 async function setFont(page, stack, size) {
 	await page.evaluate(
-		(s, z) => {
+		(s, z, diagramSelector) => {
 			const style = document.documentElement.style;
 			if (s) style.setProperty("--font-prose", `${s}, var(--font-sans3), ui-sans-serif, system-ui, sans-serif`);
 			else style.removeProperty("--font-prose");
@@ -247,11 +249,12 @@ async function setFont(page, stack, size) {
 			// the new metrics before we compare the labels with their boxes.
 			rule.textContent = z ? `
 				[data-older-transcript-row]:has([data-testid="plan-block-full"]) { content-visibility: visible; }
-				:is(svg[aria-label="Plan diagram"], svg[data-plan-probe]) .text-xs { font-size: ${z} !important; }
+				:is(${diagramSelector}, svg[data-plan-probe]) .text-xs { font-size: ${z} !important; }
 			` : "";
 		},
 		stack,
 		size,
+		PLAN_DIAGRAM,
 	);
 	await settle(page);
 }
@@ -269,7 +272,10 @@ async function pickReadingFont(page, family) {
 	await page.keyboard.press("Enter");
 	await saved;
 	await page.keyboard.press("Escape");
-	await page.waitForFunction((f) => getComputedStyle(document.querySelector('[data-testid=plan-block-full] svg[aria-label="Plan diagram"]')).fontFamily.includes(f), {}, family);
+	await page.waitForFunction((selector, f) => {
+		const diagram = document.querySelector(selector);
+		return diagram && getComputedStyle(diagram).fontFamily.includes(f);
+	}, {}, FULL_PLAN_DIAGRAM, family);
 	await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
@@ -310,8 +316,8 @@ async function installRegressionFonts(page) {
 }
 
 async function planSnapshot(page) {
-	return page.$eval("[data-testid=plan-block-full]", (block) => {
-		const svg = block.querySelector(':scope > svg[aria-label="Plan diagram"]');
+	return page.$eval("[data-testid=plan-block-full]", (block, diagramSelector) => {
+		const svg = block.querySelector(`:scope > ${diagramSelector}`);
 		const sample = block.querySelector(":scope > svg[data-plan-probe] > text:first-of-type").getBBox();
 		return {
 			sentinel: [sample.width, sample.height],
@@ -319,7 +325,7 @@ async function planSnapshot(page) {
 			lines: [...svg.querySelectorAll("[data-testid^=plan-node-] text")].map((t) => t.textContent),
 			boxes: [...svg.querySelectorAll("[data-testid^=plan-node-] > rect:first-child")].map((r) => r.getAttribute("width")),
 		};
-	});
+	}, PLAN_DIAGRAM);
 }
 
 /** Like check(), retain failures so both invalidation cases run on a bad build. */
@@ -402,14 +408,15 @@ async function shoot(page, selector, file) {
  *  own fetch), and box widths hold still for three polls in a row. */
 async function openChat(page, origin, id, font) {
 	await page.goto(`${origin}/chat/${id}`, { waitUntil: "load", timeout: 120_000 });
-	await page.waitForSelector('[data-testid=plan-block-full] svg[aria-label="Plan diagram"]', { timeout: 60_000 });
+	await page.waitForSelector(FULL_PLAN_DIAGRAM, { timeout: 60_000 });
 	await page.waitForFunction(
-		(fontPattern) => {
-			const svg = document.querySelector("[data-testid=plan-block-full] svg[aria-label='Plan diagram']");
+		(diagramSelector, fontPattern) => {
+			const svg = document.querySelector(diagramSelector);
 			const hydrated = svg && Object.keys(svg).some((k) => k.startsWith("__reactFiber"));
 			return hydrated && (!fontPattern || new RegExp(fontPattern).test(getComputedStyle(svg).fontFamily));
 		},
 		{ timeout: 30_000 },
+		FULL_PLAN_DIAGRAM,
 		font ?? null,
 	);
 	let last = "";
@@ -423,16 +430,17 @@ async function openChat(page, origin, id, font) {
 
 async function main() {
 	fs.mkdirSync(out, { recursive: true });
-	const origin = await startServer(seedData());
-	const browser = await puppeteer.launch({
-		headless: true,
-		...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" }),
-		defaultViewport: { width: 1600, height: 2400 },
-		// Ubuntu 24.04 runners block Chrome's user-namespace sandbox (same flag
-		// as scripts/smoke-demo-runtime.mjs); the page is our own local server.
-		args: process.platform === "linux" ? ["--no-sandbox"] : [],
-	});
+	let browser;
 	try {
+		const origin = await startServer(seedData());
+		browser = await puppeteer.launch({
+			headless: true,
+			...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" }),
+			defaultViewport: { width: 1600, height: 2400 },
+			// Ubuntu 24.04 runners block Chrome's user-namespace sandbox (same flag
+			// as scripts/smoke-demo-runtime.mjs); the page is our own local server.
+			args: process.platform === "linux" ? ["--no-sandbox"] : [],
+		});
 		const page = await browser.newPage();
 		page.on("console", (m) => m.type() === "error" && consoleErrors.push(m.text()));
 		page.on("pageerror", (e) => consoleErrors.push(e.message));
@@ -460,7 +468,7 @@ async function main() {
 		// 2. Popup (the live plan) on the hard titles, default + mono + big.
 		await openChat(page, origin, HARD_CHAT);
 		await page.click("[data-testid=plan-chip]");
-		await page.waitForSelector("[data-testid=plan-popup] svg[aria-label='Plan diagram']");
+		await page.waitForSelector(`[data-testid=plan-popup] ${PLAN_DIAGRAM}`);
 		for (const [name, stack, size] of [["default", null, null], ["JetBrains Mono", FONTS[1][1], null], ["JetBrains Mono", FONTS[1][1], "24px"]]) {
 			await setFont(page, stack, size);
 			check(`popup · hard titles · ${name} · ${size ?? "11px"}`, await measureLabels(page, "[data-testid=plan-popup]"), size);
@@ -471,7 +479,7 @@ async function main() {
 
 		// 2b. Dock band marginalia beside a pending question.
 		await openChat(page, origin, PENDING_CHAT);
-		await page.waitForSelector("[data-testid=plan-marginalia] svg[aria-label='Plan diagram']", { visible: true, timeout: 30_000 });
+		await page.waitForSelector(`[data-testid=plan-marginalia] ${PLAN_DIAGRAM}`, { visible: true, timeout: 30_000 });
 		for (const [name, stack, size] of [["default", null, null], ["JetBrains Mono", FONTS[1][1], null], ["JetBrains Mono", FONTS[1][1], "16px"]]) {
 			await setFont(page, stack, size);
 			check(`dock marginalia · hard titles · ${name} · ${size ?? "11px"}`, await measureLabels(page, "[data-testid=plan-marginalia]"), size);
@@ -504,17 +512,19 @@ async function main() {
 		// 5. Font settings and completed loads cannot rely on sample widths.
 		await checkFontInvalidation(page, origin);
 	} finally {
-		await browser.close();
-		await stopServer();
-		fs.writeFileSync(path.join(out, "results.json"), JSON.stringify({ failures, results, consoleErrors }, null, 2));
-		fs.rmSync(home, { recursive: true, force: true });
+		try {
+			await browser?.close();
+		} finally {
+			await stopServer();
+			fs.writeFileSync(path.join(out, "results.json"), JSON.stringify({ failures, results, consoleErrors }, null, 2));
+			fs.rmSync(home, { recursive: true, force: true });
+		}
 	}
 	console.log(`\n${failures.length ? `FAILED: ${failures.length} checks` : "All plan label checks passed"}. Evidence: ${out}`);
 	process.exitCode = failures.length ? 1 : 0;
 }
 
-main().catch(async (error) => {
-	console.error(error);
-	await stopServer();
+main().catch((error) => {
 	process.exitCode = 1;
+	console.error(error);
 });

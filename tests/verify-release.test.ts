@@ -9,7 +9,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,11 +20,28 @@ import {
 	type ReleaseAsset, type ReleaseRecord,
 } from "../scripts/verify-release.ts";
 
-const require = createRequire(import.meta.url);
 const repoRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const script = path.join(repoRoot, "scripts", "verify-release.ts");
 const VERSION = "0.2.0";
 const TAG = `v${VERSION}`;
+
+// The retained upstream utility verifies a multi-platform release. Its CLI
+// fixtures supply that packaging config, while desktop-platform.test.ts
+// checks the Windows RU workflow and the repository's real builder config.
+const upstreamConfig = {
+	productName: "LearnHarness",
+	mac: { target: [{ target: "dmg", arch: ["arm64"] }, { target: "zip", arch: ["arm64"] }] },
+	win: {
+		target: [{ target: "nsis", arch: ["x64"] }],
+		artifactName: "${productName}-${version}-${arch}-setup.${ext}",
+	},
+	linux: {
+		target: [{ target: "AppImage", arch: ["x64"] }, { target: "deb", arch: ["x64"] }],
+		artifactName: "${productName}-${version}-${arch}.${ext}",
+	},
+	publish: [{ provider: "github", releaseType: "draft" }],
+};
+const upstreamPackage = { name: "learnharness", version: VERSION };
 
 /** A base64-looking sha512 (the gate checks shape, not the actual digest). */
 const sha512 = (seed: string) => Buffer.from(seed.padEnd(64, "0")).toString("base64");
@@ -148,12 +164,8 @@ describe("release gate — draft selection (fail-closed, existing tag matching)"
 });
 
 describe("release gate — packaging-config drift guard", () => {
-	const yaml = require("js-yaml") as { load(source: string): unknown };
-	const realConfig = yaml.load(fs.readFileSync(path.join(repoRoot, "electron-builder.yml"), "utf8"));
-	const realPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-
-	it("accepts the repository's real configuration", () => {
-		const verdict = verifyConfigAssumptions(realConfig, realPkg);
+	it("accepts the upstream packaging contract", () => {
+		const verdict = verifyConfigAssumptions(upstreamConfig, upstreamPackage);
 		assert.ok(verdict.ok, JSON.stringify(verdict, null, 2));
 	});
 
@@ -171,9 +183,9 @@ describe("release gate — packaging-config drift guard", () => {
 	];
 	for (const [label, mutate] of drifts) {
 		it(`fails when ${label} drifts (expectations must be re-derived)`, () => {
-			const config = structuredClone(realConfig) as Record<string, unknown>;
+			const config = structuredClone(upstreamConfig) as Record<string, unknown>;
 			mutate(config);
-			const pkg = label === "package name" ? { ...realPkg, name: "other" } : realPkg;
+			const pkg = label === "package name" ? { ...upstreamPackage, name: "other" } : upstreamPackage;
 			const verdict = verifyConfigAssumptions(config, pkg);
 			assert.ok(!verdict.ok);
 			assert.match(verdict.errors.join("\n"), /expected names no longer hold|would not land in the draft|no longer "learnharness"|productName is /);
@@ -307,68 +319,9 @@ describe("release gate — update feeds", () => {
 	}
 });
 
-describe("release gate — workflow wiring", () => {
-	const yaml = require("js-yaml") as { load(source: string): any };
-	const workflow = yaml.load(fs.readFileSync(path.join(repoRoot, ".github", "workflows", "release.yml"), "utf8"));
-	const verify = workflow.jobs.verify;
-
-	it("can see drafts after ALL packaging jobs, only on real tag pushes", () => {
-		assert.ok(verify);
-		assert.equal(verify.needs, "package");
-		assert.equal(verify.if, "github.event_name == 'push'");
-		// GitHub's release-list API hides drafts from read-only tokens.
-		assert.deepEqual(verify.permissions, { contents: "write" });
-		assert.equal(verify.env?.GH_TOKEN, undefined);
-	});
-
-	it("exposes the elevated token only to the two API-reading steps", () => {
-		const readers = ["List every release, drafts included", "Download the three update feeds"];
-		for (const step of verify.steps) {
-			if (readers.includes(step.name)) assert.equal(step.env?.GH_TOKEN, "${{ github.token }}");
-			else assert.equal(step.env?.GH_TOKEN, undefined, String(step.name ?? step.uses));
-		}
-		assert.equal(verify.steps.filter((step: any) => step.env?.GH_TOKEN).length, 2);
-	});
-
-	it("uses only implicit GET requests, never release-mutating commands", () => {
-		const calls: string[] = verify.steps.flatMap((step: any) =>
-			(step.run ?? "").split("\n").filter((line: string) => /^\s*gh\s/.test(line)),
-		);
-		assert.equal(calls.length, 2);
-		for (const call of calls) {
-			assert.match(call, /^\s*gh api /);
-			assert.doesNotMatch(call, /(?:\s|^)(?:--(?:method|input|field|raw-field)(?:[=\s]|$)|-[XfF])/);
-		}
-	});
-
-	it("checks out the tagged revision and runs select + verify", () => {
-		const checkout = verify.steps.find((step: any) => step.uses?.startsWith("actions/checkout"));
-		assert.deepEqual(checkout.with, { ref: "${{ github.sha }}", "persist-credentials": false });
-		const select = verify.steps.find((step: any) => step.run?.includes("verify-release.ts select"));
-		const final = verify.steps.find((step: any) => step.run?.includes("verify-release.ts verify"));
-		assert.ok(select && final);
-		assert.match(final.run, /--tag "\$GITHUB_REF_NAME"/);
-		// The gate's own job: nothing here may create, edit, publish, or delete.
-		for (const step of verify.steps) {
-			assert.equal(step.run?.includes("create") ?? false, false, String(step.name));
-		}
-	});
-
-	it("download step fetches exactly the three update feeds from the selected draft", () => {
-		const download = verify.steps.find((step: any) => step.name === "Download the three update feeds");
-		assert.ok(download);
-		for (const feed of ["latest-mac.yml", "latest.yml", "latest-linux.yml"]) assert.ok(download.run.includes(feed));
-		assert.match(download.run, /releases\/assets\/\$id/);
-	});
-});
-
-describe("release gate — CLI (offline, repo config)", () => {
-	// CLI fixtures follow the real package version; pure-core fixtures above
-	// intentionally stay at 0.2.0. A release version bump must not break tests.
-	const VERSION = (JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")) as { version: string }).version;
-	const TAG = `v${VERSION}`;
-	const tsxImport = fileURLToPath(import.meta.resolve("tsx"));
-	function run(args: string[], cwd = repoRoot) {
+describe("release gate — CLI (offline, upstream config fixture)", () => {
+	const tsxImport = import.meta.resolve("tsx");
+	function run(cwd: string, args: string[]) {
 		return spawnSync(process.execPath, ["--import", tsxImport, script, ...args], {
 			cwd, encoding: "utf8", timeout: 60_000,
 		});
@@ -377,6 +330,8 @@ describe("release gate — CLI (offline, repo config)", () => {
 	function workspace(tagForm: "v" | "bare" = "v", version = VERSION) {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-release-gate-"));
 		const release = healthyRelease(version, tagForm);
+		fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ ...upstreamPackage, version }));
+		fs.writeFileSync(path.join(root, "electron-builder.yml"), JSON.stringify(upstreamConfig));
 		fs.writeFileSync(path.join(root, "releases.json"), JSON.stringify([release]));
 		fs.mkdirSync(path.join(root, "metadata"));
 		for (const [name, content] of Object.entries(healthyFeeds(version, release))) {
@@ -388,7 +343,7 @@ describe("release gate — CLI (offline, repo config)", () => {
 	it("select emits machine JSON for the workflow's download step", () => {
 		const { root, release } = workspace();
 		try {
-			const result = run(["select", path.join(root, "releases.json"), "--tag", TAG]);
+			const result = run(root, ["select", "releases.json", "--tag", TAG]);
 			assert.equal(result.status, 0, String(result.stderr));
 			const report = JSON.parse(result.stdout) as {
 				releaseId: number; tag: string; matchedTagName: string; warnings: string[];
@@ -406,7 +361,7 @@ describe("release gate — CLI (offline, repo config)", () => {
 	it("verify passes the complete draft and exits 0", () => {
 		const { root } = workspace();
 		try {
-			const result = run(["verify", path.join(root, "releases.json"), path.join(root, "metadata"), "--tag", TAG]);
+			const result = run(root, ["verify", "releases.json", "metadata", "--tag", TAG]);
 			assert.equal(result.status, 0, String(result.stderr));
 			assert.match(result.stdout, /11\/11 expected files present/);
 			assert.ok(result.stdout.includes(`OK: draft for ${TAG} is complete`));
@@ -422,7 +377,7 @@ describe("release gate — CLI (offline, repo config)", () => {
 			release.assets = release.assets.filter((entry) => entry.name !== `LearnHarness-${VERSION}-arm64.dmg.blockmap`);
 			release.assets.push(asset(9999, "LearnHarness-0.1.0-x64-setup.exe"));
 			fs.writeFileSync(path.join(root, "releases.json"), JSON.stringify([release]));
-			const result = run(["verify", path.join(root, "releases.json"), path.join(root, "metadata"), "--tag", TAG]);
+			const result = run(root, ["verify", "releases.json", "metadata", "--tag", TAG]);
 			assert.equal(result.status, 1);
 			assert.match(result.stderr, /arm64\.dmg\.blockmap: missing from the release/);
 			assert.match(result.stderr, /0\.1\.0-x64-setup\.exe: unexpected asset/);
@@ -435,8 +390,7 @@ describe("release gate — CLI (offline, repo config)", () => {
 	it("verify fails closed when the tag disagrees with package.json", () => {
 		const { root } = workspace();
 		try {
-			const wrongTag = TAG === "v0.3.0" ? "v0.2.0" : "v0.3.0";
-			const result = run(["verify", path.join(root, "releases.json"), path.join(root, "metadata"), "--tag", wrongTag]);
+			const result = run(root, ["verify", "releases.json", "metadata", "--tag", "v0.3.0"]);
 			assert.equal(result.status, 1);
 			assert.match(result.stderr, /does not equal "v" \+ package\.json version/);
 		} finally {
@@ -448,10 +402,7 @@ describe("release gate — CLI (offline, repo config)", () => {
 		const futureVersion = "12.3.4";
 		const { root } = workspace("v", futureVersion);
 		try {
-			const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-			fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ ...pkg, version: futureVersion }));
-			fs.copyFileSync(path.join(repoRoot, "electron-builder.yml"), path.join(root, "electron-builder.yml"));
-			const result = run(["verify", path.join(root, "releases.json"), path.join(root, "metadata"), "--tag", `v${futureVersion}`], root);
+			const result = run(root, ["verify", "releases.json", "metadata", "--tag", `v${futureVersion}`]);
 			assert.equal(result.status, 0, String(result.stderr));
 			assert.ok(result.stdout.includes(`OK: draft for v${futureVersion} is complete`));
 		} finally {
@@ -462,7 +413,7 @@ describe("release gate — CLI (offline, repo config)", () => {
 	it("select warns loudly for the legacy unprefixed draft tag", () => {
 		const { root } = workspace("bare");
 		try {
-			const result = run(["select", path.join(root, "releases.json"), "--tag", TAG]);
+			const result = run(root, ["select", "releases.json", "--tag", TAG]);
 			assert.equal(result.status, 0, String(result.stdout));
 			assert.ok(result.stderr.includes("WARNING:"));
 			assert.ok(result.stderr.includes(`unprefixed tag "${VERSION}"`));

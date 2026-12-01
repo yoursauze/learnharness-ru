@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -150,19 +149,4 @@ it("waits for paint and first focus within the startup window without focusing t
 	win.isFocused = () => true;
 	win.emit("focus");
 	assert.deepEqual((await result as { message: unknown }).message, newest);
-});
-
-it("has a separate publication-only, tag-only notifier", () => {
-	const { load } = require("js-yaml");
-	const file = (name: string) => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
-	const { on, permissions, jobs } = load(file("notify-website-announcement"));
-	assert.deepEqual(on, { release: { types: ["published"] } });
-	assert.deepEqual(permissions, {});
-	const job = jobs["notify-website-announcement"];
-	assert.match(job.if, /github\.repository == 'amosblomqvist\/learnharness'/);
-	assert.match(job.if, /!github\.event\.release\.draft && !github\.event\.release\.prerelease/);
-	assert.equal(job.steps.length, 1);
-	assert.deepEqual(job.steps[0].env, { WEBSITE_DISPATCH_TOKEN: "${{ secrets.WEBSITE_DISPATCH_TOKEN }}", RELEASE_TAG: "${{ github.event.release.tag_name }}" });
-	assert.match(job.steps[0].run, /event_type:"desktop-announcement-published",client_payload:\{tag:\$tag\}/);
-	assert.match(file("notify-website"), /event_type:"desktop-release-published",client_payload:\{tag:\$tag\}/);
 });

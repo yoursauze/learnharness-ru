@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import test from "node:test";
@@ -65,13 +66,24 @@ test("contributor and CI entry points prepare plugins before typechecking or bui
 	const root = path.resolve(import.meta.dirname, "..");
 	const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
 	assert.equal(pkg.scripts["plugins:setup"], "node scripts/setup-plugins.mjs");
-	for (const workflow of ["ci.yml", "release.yml"]) {
+	const { load } = createRequire(import.meta.url)("js-yaml") as {
+		load(source: string): { jobs: Record<string, { steps: { run?: string }[] }> };
+	};
+	const workflows = [
+		["ci.yml", ["quality", "standalone"]],
+		["release-ru-windows.yml", ["package"]],
+	] as const;
+	for (const [workflow, jobs] of workflows) {
 		const source = readFileSync(path.join(root, ".github", "workflows", workflow), "utf8");
-		for (const section of source.split("- run: npm ci").slice(1)) {
-			const gate = /- run: npm run (typecheck|build)/.exec(section);
-			if (!gate) continue;
-			const setup = section.indexOf("- run: npm run plugins:setup");
-			assert.ok(setup >= 0 && setup < gate.index, `${workflow}: clean-checkout gates require plugin setup first`);
+		const config = load(source);
+		for (const job of jobs) {
+			const workflowJob = config.jobs[job];
+			assert.ok(workflowJob, `${workflow}: expected job ${job}`);
+			const steps = workflowJob.steps.map(step => step.run?.trim() ?? "");
+			const install = steps.findIndex(step => /^npm(?:\.cmd)? ci$/.test(step));
+			const setup = steps.findIndex(step => /^npm(?:\.cmd)? run plugins:setup$/.test(step));
+			const gate = steps.findIndex(step => /^npm(?:\.cmd)? (?:test|run (?:typecheck|build))$/.test(step));
+			assert.ok(install >= 0 && install < setup && setup < gate, `${workflow} / ${job}: install and set up plugins before CI gates`);
 		}
 	}
 	assert.match(readFileSync(path.join(root, "docs", "development.md"), "utf8"), /npm run plugins:setup/);

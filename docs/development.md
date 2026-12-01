@@ -30,6 +30,8 @@ npm run build          # stage core plugins, then Next production/standalone bui
 npm start              # serve the production build with Next
 ```
 
+After `npm run build`, run `node scripts/smoke-plan-labels.mjs` to reproduce the standalone CI browser check. It starts a local server with temporary fixture data and runs headless Chrome. Set `CHROME_PATH` when Chrome is outside its standard installation path. Use the plan diagram's test ID in smoke selectors so translated labels stay available to assistive technology while the same check runs in each locale.
+
 `npm run desktop:dist` is the local **signed macOS** packaging path, not a portable unsigned shortcut. Prerequisites and Windows/Linux instructions are in [Desktop builds and releases](desktop-release.md).
 
 ### Other devices on your network

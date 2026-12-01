@@ -377,6 +377,7 @@ export function PlanDiagram({
 			}}
 			role="img"
 			aria-label={t("Plan diagram")}
+			data-testid="plan-diagram"
 		>
 			<defs>
 				<marker
