@@ -77,10 +77,12 @@ interface PlanProbe {
 }
 
 /** Keep this outside the drawing's viewBox and any pan/zoom transform.
- * It shares the reading-font cascade and display:none ancestors. */
+ * It shares the reading-font cascade, text rendering and display:none
+ * ancestors with the drawing. */
 export function PlanLayoutProbe({ probe }: { probe: PlanProbe }) {
 	return (
 		<svg aria-hidden="true" visibility="hidden" data-plan-probe="" width={1} height={1}
+			textRendering="geometricPrecision"
 			className="pointer-events-none absolute top-0 left-0 overflow-hidden"
 			style={{ fontFamily: "var(--font-prose)" }}
 		>
@@ -364,6 +366,9 @@ export function PlanDiagram({
 	return (
 		<svg
 			viewBox={viewBoxOverride ?? `${ox - pad} ${oy - pad} ${vbW} ${vbH}`}
+			// Keep glyph advances in the same units as the unscaled probe.
+			// Chromium otherwise resolves SVG font metrics at screen size.
+			textRendering="geometricPrecision"
 			className={`block ${fill ? "h-full w-full" : `h-auto${naturalSize ? "" : " w-full"}`}${textCap ? " mx-auto" : ""}`}
 			style={{
 				// The READING font (owner, 2026-09-26) — the same runtime token

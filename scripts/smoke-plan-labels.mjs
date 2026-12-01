@@ -244,19 +244,38 @@ async function setFont(page, stack, size) {
 				rule.id = "smoke-label-size";
 				document.head.appendChild(rule);
 			}
-			// The matrix reads every plan block, including offscreen ones. Lay out
-			// just those older rows while forcing sizes so their probes observe
-			// the new metrics before we compare the labels with their boxes.
-			rule.textContent = z ? `
+			// The matrix reads offscreen plan blocks too. Lay out their probes
+			// on every font switch, including at the default label size.
+			rule.textContent = `
 				[data-older-transcript-row]:has([data-testid="plan-block-full"]) { content-visibility: visible; }
-				:is(${diagramSelector}, svg[data-plan-probe]) .text-xs { font-size: ${z} !important; }
-			` : "";
+				${z ? `:is(${diagramSelector}, svg[data-plan-probe]) .text-xs { font-size: ${z} !important; }` : ""}
+			`;
 		},
 		stack,
 		size,
 		PLAN_DIAGRAM,
 	);
 	await settle(page);
+}
+
+async function checkLabelScale(page) {
+	await setFont(page, null, "24px");
+	const differences = await page.$eval(FULL_PLAN_DIAGRAM, (diagram) => {
+		const labels = [...diagram.querySelectorAll("[data-testid^=plan-node-] text")];
+		const widths = labels.map(label => label.getComputedTextLength());
+		const previousWidth = diagram.style.width;
+		try {
+			diagram.style.width = `${diagram.getBoundingClientRect().width / 4}px`;
+			return labels.flatMap((label, index) => {
+				const delta = Math.abs(label.getComputedTextLength() - widths[index]);
+				return delta > 0.05 ? [{ label: label.textContent, delta }] : [];
+			});
+		} finally {
+			diagram.style.width = previousWidth;
+		}
+	});
+	expectLayout("resizing an SVG keeps label widths in diagram units", differences, []);
+	await setFont(page, null, null);
 }
 
 /** Pick through the real appearance UI; do not wait for fonts here, since
@@ -464,6 +483,7 @@ async function main() {
 			}
 			await setFont(page, null, null);
 		}
+		await checkLabelScale(page);
 
 		// 2. Popup (the live plan) on the hard titles, default + mono + big.
 		await openChat(page, origin, HARD_CHAT);

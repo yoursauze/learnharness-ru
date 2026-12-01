@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, win32 } from "node:path";
+import { dirname, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { describe, it } from "node:test";
@@ -92,7 +92,7 @@ describe("desktop development startup", () => {
 describe("desktop appearance boot and IPC", () => {
 	it("constructs light native chrome before renderer reporting and accepts appearance only from its exact main-frame origin", async () => {
 		const origin = "http://127.0.0.1:9000";
-		const serverData = "C:\\fixture\\server-data";
+		const serverData = resolve("fixture", "server-data");
 		const handlers = new Map<string, (event: unknown, value: unknown) => void>();
 		const windows: FakeWindow[] = [];
 		class FakeWindow {
