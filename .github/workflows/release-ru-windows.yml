@@ -107,7 +107,7 @@ jobs:
           foreach ($extra in @('tests', '.git', '.github')) {
             if (Test-Path -LiteralPath (Join-Path $testInstallation "resources/server/standalone/$extra")) { throw "Installed bundle contains $extra." }
           }
-          node scripts/smoke-ru-desktop.mjs (Join-Path $testInstallation 'LearnHarness-RU.exe')
+          node scripts/smoke-ru-desktop.mjs (Join-Path $testInstallation 'LearnHarness-RU.exe') 'dist/release-evidence/windows'
           if ($LASTEXITCODE -ne 0) { throw 'Russian desktop smoke failed.' }
           $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           $releaseDir = Join-Path (Get-Location) 'dist/release'
@@ -122,6 +122,12 @@ jobs:
           path: |
             dist/release/LearnHarness-RU-x64-setup.exe
             dist/release/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: learnharness-ru-evidence-windows-x64
+          if-no-files-found: ignore
+          path: dist/release-evidence/
 
   package-unix:
     name: Package (${{ matrix.platform }})

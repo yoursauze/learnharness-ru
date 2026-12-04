@@ -44,6 +44,7 @@ async function connect() {
 }
 
 try {
+	if (evidence) await mkdir(evidence, { recursive: true });
 	browser = await connect();
 	const target = await browser.waitForTarget(item => item.type() === "page" && item.url().startsWith("http://127.0.0.1:"), { timeout: 45_000 });
 	page = await target.page();
@@ -53,12 +54,12 @@ try {
 	await page.waitForSelector(settingsEntry, { visible: true });
 	assert.equal(await page.$eval("html", element => element.lang), "ru");
 	assert.match(await page.$eval("body", element => element.innerText), /[А-Яа-яЁё]{4}/);
-	if (evidence) {
-		await mkdir(evidence, { recursive: true });
-		await page.screenshot({ path: path.join(evidence, "first-launch.png") });
-	}
-	const setup = '[data-testid="setup-cta-keys"], [data-testid="setup-cta"]';
+	// The initial models button is replaced once the catalog confirms a keyless profile.
+	const setup = '[data-testid="setup-cta-keys"]';
+	await page.waitForSelector(setup, { visible: true });
+	if (evidence) await page.screenshot({ path: path.join(evidence, "first-launch.png") });
 	await page.locator(setup).click();
+	await page.waitForSelector('[data-testid="setup-dialog"]', { visible: true });
 	await page.waitForSelector('[data-testid="setup-stage-keys"]', { visible: true });
 	assert.match(await page.$eval('[data-testid="setup-dialog"]', element => element.innerText), /Настроить модели/);
 	assert.match(await page.$eval('[data-testid="setup-key-provider"]', element => element.textContent), /Выберите провайдера/);
