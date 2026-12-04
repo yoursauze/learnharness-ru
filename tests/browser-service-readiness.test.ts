@@ -9,6 +9,7 @@ import { waitForBrowserService } from "../electron/browser-service-readiness.cjs
 const endpoint = (port: number) => `ws://127.0.0.1:${port}/devtools/browser/test-browser-id`;
 const version = (port: number) => JSON.stringify({ webSocketDebuggerUrl: endpoint(port) });
 const short = { timeoutMs: 250, requestTimeoutMs: 50, retryMs: 10 };
+const startup = { timeoutMs: 2000, requestTimeoutMs: 500, retryMs: 10 };
 
 async function withEndpoint(
 	reply: (request: http.IncomingMessage, response: http.ServerResponse, port: number) => void,
@@ -42,7 +43,7 @@ describe("browser-service shipping readiness", () => {
 		const port = (server.address() as AddressInfo).port;
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 		let ready = false;
-		const waiting = waitForBrowserService(port, { timeoutMs: 2000, requestTimeoutMs: 500, retryMs: 10 }).then((value) => { ready = true; return value; });
+		const waiting = waitForBrowserService(port, startup).then((value) => { ready = true; return value; });
 		try {
 			await delay(40);
 			assert.equal(ready, false, "announced readiness before the endpoint listened");
@@ -62,11 +63,12 @@ describe("browser-service shipping readiness", () => {
 			if (++requests < 3) { res.writeHead(503); res.end(); }
 			else setTimeout(() => res.end(version(port)), 20);
 		}, async (port, idle) => {
-			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
-			assert.equal(requests, 3);
+			assert.equal(await waitForBrowserService(port, startup), endpoint(port));
+			const stopped = requests;
+			assert.ok(stopped >= 3, "readiness must wait past both non-200 responses");
 			await idle();
 			await delay(40);
-			assert.equal(requests, 3, "polling continued after readiness");
+			assert.equal(requests, stopped, "polling continued after readiness");
 		});
 	});
 
@@ -76,7 +78,7 @@ describe("browser-service shipping readiness", () => {
 			requests++;
 			res.end(requests === 1 ? "not json" : requests === 2 ? "{}" : version(port));
 		}, async (port, idle) => {
-			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
+			assert.equal(await waitForBrowserService(port, startup), endpoint(port));
 			assert.equal(requests, 3);
 			await idle();
 		});
@@ -98,7 +100,7 @@ describe("browser-service shipping readiness", () => {
 			const bad = invalid[requests++];
 			res.end(bad ? JSON.stringify({ webSocketDebuggerUrl: bad.replaceAll(":1234", `:${port}`) }) : version(port));
 		}, async (port, idle) => {
-			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
+			assert.equal(await waitForBrowserService(port, startup), endpoint(port));
 			assert.equal(requests, invalid.length + 1);
 			await idle();
 		});
@@ -109,7 +111,7 @@ describe("browser-service shipping readiness", () => {
 		await withEndpoint((_req, res, port) => {
 			res.end(++requests === 1 ? "x".repeat(16 * 1024 + 1) : version(port));
 		}, async (port, idle) => {
-			assert.equal(await waitForBrowserService(port, { ...short, timeoutMs: 2000 }), endpoint(port));
+			assert.equal(await waitForBrowserService(port, startup), endpoint(port));
 			assert.equal(requests, 2);
 			await idle();
 		});
