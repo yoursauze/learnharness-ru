@@ -6,7 +6,7 @@
  * hand-edited dev/desktop auth.json is ever touched.
  *
  * Pinning: absent/corrupt = {} ("no keys yet"); set/delete round-trip with
- * unknown vars preserved verbatim; the file is ALWAYS mode 0600 (secrets);
+ * unknown vars preserved verbatim; writes request owner-only POSIX mode;
  * writes are atomic (tmp+rename — no partial JSON state).
  */
 
@@ -38,12 +38,20 @@ describe("AuthStore adapter", () => {
 		assert.equal(authStore.authVars().OPENROUTER_API_KEY, "sk-or-v1-abc");
 	});
 
-	it("the file is mode 0600 (secrets), also after rewrites", () => {
+	it("creates and replaces the auth file with owner-only POSIX mode", (t) => {
+		fs.rmSync(AUTH_FILE, { force: true });
+		const open = t.mock.method(fs, "openSync");
 		authStore.setAuthVar("DEEPGRAM_API_KEY", "d".repeat(40));
-		const first = fs.statSync(AUTH_FILE).mode & 0o777;
-		assert.equal(first, 0o600);
+		const first = fs.lstatSync(AUTH_FILE);
+		assert.ok(first.isFile());
+		if (process.platform !== "win32") assert.equal(first.mode & 0o777, 0o600);
 		authStore.setAuthVar("DEEPGRAM_API_KEY", "e".repeat(40));
-		assert.equal(fs.statSync(AUTH_FILE).mode & 0o777, 0o600, "rewrite keeps 0600");
+		const replaced = fs.lstatSync(AUTH_FILE);
+		assert.ok(replaced.isFile());
+		if (process.platform !== "win32") assert.equal(replaced.mode & 0o777, 0o600, "rewrite keeps 0600");
+		// Windows reports the read-only attribute, not POSIX owner/group permissions.
+		const tempWrites = open.mock.calls.filter(({ arguments: [file] }) => typeof file === "string" && file.startsWith(`${AUTH_FILE}.tmp-`));
+		assert.deepEqual(tempWrites.map(({ arguments: [, flags, mode] }) => [flags, mode]), [["wx", 0o600], ["wx", 0o600]]);
 	});
 
 	it("set preserves unknown vars verbatim (forward-compat)", () => {

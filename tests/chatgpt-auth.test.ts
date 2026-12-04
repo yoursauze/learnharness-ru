@@ -244,23 +244,38 @@ test("account catalog is scoped, visibility filtered, and cleared on disconnect"
 	} finally { f.service.close(); }
 });
 
-test("private JSON file round-trips global state; creation and atomic replacement are owner-only", async () => {
+test("private JSON file round-trips global state with owner-only POSIX create modes", async (t) => {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lh-chatgpt-storage-"));
-	const file = path.join(dir, "private", "chatgpt-credentials.json");
+	const privateDir = path.join(dir, "private");
+	const file = path.join(privateDir, "chatgpt-credentials.json");
 	try {
 		const store = fileStore(file);
+		const mkdir = t.mock.method(fs, "mkdir");
+		const open = t.mock.method(fs, "open");
 		assert.equal(await store.read(), null);
 		const data = { ...initial(), allowBackgroundUse: false };
 		await store.write(data);
 		assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), data, "ordinary JSON, not an encrypted envelope");
 		assert.deepEqual(await store.read(), data);
-		assert.equal((await fs.stat(path.dirname(file))).mode & 0o777, 0o700);
-		assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
-		await fs.chmod(file, 0o644);
+		const directory = await fs.lstat(privateDir);
+		const initialFile = await fs.lstat(file);
+		assert.ok(directory.isDirectory());
+		assert.ok(initialFile.isFile());
+		if (process.platform !== "win32") {
+			assert.equal(directory.mode & 0o777, 0o700);
+			assert.equal(initialFile.mode & 0o777, 0o600);
+			await fs.chmod(file, 0o644);
+		}
 		await store.write({ ...data, allowBackgroundUse: true });
-		assert.equal((await fs.stat(file)).mode & 0o777, 0o600, "replacement never inherits a permissive old mode");
+		const replaced = await fs.lstat(file);
+		assert.ok(replaced.isFile());
+		if (process.platform !== "win32") assert.equal(replaced.mode & 0o777, 0o600, "replacement never inherits a permissive old mode");
+		const directoryCreates = mkdir.mock.calls.filter(({ arguments: [target] }) => target === privateDir);
+		assert.deepEqual(directoryCreates.map(({ arguments: [, options] }) => options), [{ recursive: true, mode: 0o700 }, { recursive: true, mode: 0o700 }]);
+		const tempWrites = open.mock.calls.filter(({ arguments: [target] }) => typeof target === "string" && target.startsWith(`${file}.`) && target.endsWith(".tmp"));
+		assert.deepEqual(tempWrites.map(({ arguments: [, flags, mode] }) => [flags, mode]), [["wx", 0o600], ["wx", 0o600]]);
 		assert.equal((await store.read()).allowBackgroundUse, true);
-		assert.deepEqual(await fs.readdir(path.dirname(file)), ["chatgpt-credentials.json"]);
+		assert.deepEqual(await fs.readdir(privateDir), ["chatgpt-credentials.json"]);
 	} finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { syncBuiltinESMExports } from "node:module";
 import { after, describe, it } from "node:test";
 import * as fs from "node:fs/promises";
 import os from "node:os";
@@ -156,19 +157,23 @@ describe("learner image source safety", () => {
 		finally { clearTimeout(timer); }
 	});
 
-	it("uses the shared sensitive-path guard for displays and annotation dispatch", async () => {
+	it("uses the shared sensitive-path guard for displays and annotation dispatch", async (t) => {
 		const home = await fs.mkdtemp(path.join(scratch, "home-"));
-		await fs.mkdir(path.join(home, ".claude"));
-		await fs.writeFile(path.join(home, ".claude", "private.png"), picture());
-		await fs.symlink(path.join(home, ".claude"), path.join(home, "alias"));
-		const old = process.env.HOME;
+		const privateDir = path.join(home, ".claude");
+		await fs.mkdir(privateDir);
+		await fs.writeFile(path.join(privateDir, "private.png"), picture());
+		await fs.symlink(privateDir, path.join(home, "alias"), process.platform === "win32" ? "junction" : "dir");
+		const homeMock = t.mock.method(os, "homedir", () => home);
+		syncBuiltinESMExports();
 		try {
-			process.env.HOME = home;
 			const tool = createShowImageTool({ chatId: "never-written", chatStore: { saveImageSnapshot: () => assert.fail("must not save denied image") } });
 			await assert.rejects(tool.execute("denied", { path: "alias/private.png" }), /Access denied/);
 			const tools = jobTools({ chatId: "x", jobStore: { findJobByToolCallId: () => undefined } as unknown as JobStore, spawn: () => assert.fail("must not spawn") });
 			await assert.rejects(tools.visual!.execute("denied", { brief: "mark it", image: "alias/private.png" }), /Access denied/);
-		} finally { if (old === undefined) delete process.env.HOME; else process.env.HOME = old; }
+		} finally {
+			homeMock.mock.restore();
+			syncBuiltinESMExports();
+		}
 	});
 
 	it("keeps visual dispatch idempotent if the source disappears after the first call", async () => {

@@ -349,7 +349,7 @@ describe("desktop release workflow", () => {
 		jobs: Record<string, {
 			if?: string; needs?: string | string[]; uses?: string; steps: Step[];
 			"runs-on"?: string; permissions?: Record<string, string>;
-			strategy?: { matrix: { include: { os: string; platform: string; target?: string }[] } };
+			strategy?: { matrix: { os?: string[]; include?: { os: string; platform: string; target?: string }[] } };
 		}>;
 	};
 	const yaml = require("js-yaml") as { load(source: string): Workflow };
@@ -360,7 +360,8 @@ describe("desktop release workflow", () => {
 	const unixPackaging = workflow.jobs["package-unix"];
 	const source = workflow.jobs.source;
 	const standalone = ci.jobs.standalone;
-	assert.ok(draft && packaging && unixPackaging && source && standalone, "the release and standalone jobs are present");
+	const quality = ci.jobs.quality;
+	assert.ok(draft && packaging && unixPackaging && source && standalone && quality, "the release, standalone and quality jobs are present");
 
 	it("verifies the source tag before any release packaging and only writes to create a draft", () => {
 		assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
@@ -382,6 +383,10 @@ describe("desktop release workflow", () => {
 	});
 
 	it("retains native coverage on all CI platforms and checks the Windows release bundle", () => {
+		assert.deepEqual(quality.strategy?.matrix.os, ["ubuntu-24.04", "windows-2025", "macos-15"]);
+		for (const command of ["npm run typecheck", "npm test", "npm run lint"]) {
+			assert.ok(quality.steps.some(step => step.run === command), `${command} runs on every desktop platform`);
+		}
 		assert.deepEqual(standalone.strategy?.matrix.include, [
 			{ os: "macos-15", platform: "mac-arm64" },
 			{ os: "windows-2025", platform: "windows-x64" },

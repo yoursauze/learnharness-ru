@@ -16,28 +16,42 @@ function lookup(next: () => string): LookupFunction {
 	};
 }
 
-it("checks a hostname's actual peer again when DNS changes on a new connection", async () => {
+it("checks a hostname's actual peer again on a new connection", async () => {
 	let hits = 0, lookups = 0;
+	const peers: string[] = [];
+	const fallbackAddress = "127.0.0.1";
+	const firstAddress = process.platform === "win32" ? fallbackAddress : "::1";
 	const server = http.createServer((_request, response) => {
 		hits++;
 		response.writeHead(200, { Connection: "close" });
 		response.end("owned public-policy stand-in");
 	});
-	await new Promise<void>(resolve => server.listen(0, "::1", resolve));
-	const rebound = http.createServer((_request, response) => { hits++; response.end("must not be read"); });
-	await new Promise<void>(resolve => rebound.listen((server.address() as AddressInfo).port, "127.0.0.1", resolve));
-	const agent = createAddressCheckedAgent(address => address === "::1", {
-		lookup: lookup(() => ++lookups === 1 ? "::1" : "127.0.0.1"),
+	await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, firstAddress, resolve));
+	const port = (server.address() as AddressInfo).port;
+	const second = firstAddress !== fallbackAddress ? http.createServer((_request, response) => {
+		hits++;
+		response.end("must not be read");
+	}) : undefined;
+	// Linux and macOS use two peer addresses. On Windows the same owned IPv4
+	// listener verifies a fresh policy check without requiring an IPv6 listener.
+	const agent = createAddressCheckedAgent(address => peers.push(address) === 1 && address === firstAddress, {
+		lookup: lookup(() => ++lookups === 1 ? firstAddress : fallbackAddress),
 	});
 	try {
-		const url = `http://research.invalid:${(server.address() as AddressInfo).port}/`;
+		if (second) {
+			await new Promise<void>((resolve, reject) => second.once("error", reject).listen(port, fallbackAddress, resolve));
+		}
+		const url = `http://research.invalid:${port}/`;
 		assert.equal(await (await safeFetch(url, {}, agent)).text(), "owned public-policy stand-in");
 		await assert.rejects(safeFetch(url, {}, agent), /refusing to connect/);
 		assert.equal(lookups, 2);
+		assert.deepEqual(peers, [firstAddress, fallbackAddress]);
 		assert.equal(hits, 1, "second connection must not send an HTTP request");
 	} finally {
 		await agent.close();
-		await Promise.all([server, rebound].map(listener => new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()))));
+		for (const listener of [server, second]) {
+			if (listener?.listening) await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+		}
 	}
 });
 

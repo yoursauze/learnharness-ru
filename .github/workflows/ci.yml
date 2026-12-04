@@ -19,9 +19,16 @@ env:
 
 jobs:
   quality:
-    name: Typecheck, tests, lint
-    runs-on: ubuntu-24.04
+    name: Typecheck, tests, lint (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -60,8 +67,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run plugins:setup
-      - name: Native renderer tests on this OS
-        run: npx electron --import tsx --test tests/pdf-native-render.test.ts tests/pdf-ops.test.ts tests/svg-native-render.test.ts tests/browser-service.test.ts
+      - name: Native renderer and connection tests on this OS
+        run: npx electron --import tsx --test tests/pdf-native-render.test.ts tests/pdf-ops.test.ts tests/svg-native-render.test.ts tests/browser-service.test.ts tests/safe-fetch-connector.test.ts
         env:
           NODE_ENV: test
           ELECTRON_RUN_AS_NODE: "1"

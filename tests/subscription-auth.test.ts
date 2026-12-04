@@ -41,14 +41,20 @@ test("main loader resolves Pi's import-only PUBLIC package exports and native OA
 		const resolved = await models.getAuth(provider.getModels()[0]); assert.equal(resolved.auth.apiKey, credential(id).access);
 	}
 });
-for (const id of ids) test(`${id}: independent default-ON file, restart, explicit OAuth lease and local disconnect`, async () => {
+for (const id of ids) test(`${id}: independent default-ON file, restart, explicit OAuth lease and local disconnect`, async (t) => {
 	const f = await fixture();
 	try {
+		const file = path.join(f.directory, `${id}-credentials.json`);
+		const open = t.mock.method(fs, "open");
 		assert((await f.controller.status()).every((s: any) => s.available && !s.connected && s.allowBackgroundUse));
 		await f.controller.login(id, false);
-		const saved = JSON.parse(await fs.readFile(path.join(f.directory, `${id}-credentials.json`), "utf8"));
+		const saved = JSON.parse(await fs.readFile(file, "utf8"));
 		assert.equal(saved.version, 1); assert.equal(saved.credential.type, "oauth"); assert.equal(saved.allowBackgroundUse, false);
-		assert.equal((await fs.stat(path.join(f.directory, `${id}-credentials.json`))).mode & 0o777, 0o600);
+		const installed = await fs.lstat(file);
+		assert.ok(installed.isFile());
+		if (process.platform !== "win32") assert.equal(installed.mode & 0o777, 0o600);
+		const tempWrites = open.mock.calls.filter(({ arguments: [target] }) => typeof target === "string" && target.startsWith(`${file}.`) && target.endsWith(".tmp"));
+		assert.deepEqual(tempWrites.map(({ arguments: [, flags, mode] }) => [flags, mode]), [["wx", 0o600]]);
 		const publicState = JSON.stringify(await f.controller.snapshot());
 		assert(!publicState.includes(saved.credential.access)); assert(!publicState.includes(saved.credential.refresh));
 		const scope = await f.scope(id), result = await f.controller.lease(scope, false);
@@ -58,7 +64,7 @@ for (const id of ids) test(`${id}: independent default-ON file, restart, explici
 		const reloaded = createSubscriptions({ directory: f.directory, sdk: f.sdk, openExternal: async () => {} }); await reloaded.ready;
 		assert.equal((await reloaded.status()).find((s: any) => s.providerId === id).connectionId, saved.connectionId); reloaded.close();
 		await f.controller.disconnect(id); await assert.rejects(f.controller.lease(scope, false));
-		const removed = JSON.parse(await fs.readFile(path.join(f.directory, `${id}-credentials.json`), "utf8"));
+		const removed = JSON.parse(await fs.readFile(file, "utf8"));
 		assert.deepEqual(removed, { version: 1, allowBackgroundUse: false });
 		assert.equal((await f.controller.status()).find((s: any) => s.providerId !== id).connected, false);
 	} finally { await f.cleanup(); }

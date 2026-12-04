@@ -1,7 +1,8 @@
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, describe, it } from "node:test";
+import { after, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 const testData = fs.mkdtempSync(path.join(os.tmpdir(), "lh-cli-catalog-data-"));
 process.env.LH_DATA_DIR = testData;
@@ -339,23 +340,41 @@ describe("pi thinking truth (pinned against pi-ai upgrades)", () => {
 		assert.throws(() => piEngineFor("prober"), /no configured model for role "prober"/);
 	});
 });
-/** Runs fn with PATH and HOME pointed at a temp dir, so the CLI lookup only
- *  finds a claude binary when installed is true. */
+/** Expose the fixture through PATH and isolate the user install directories. */
 function withClaudeInstalled(installed: boolean, fn: () => void, enabled = true): void {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-catalog-"));
-	const saved = { PATH: process.env.PATH, HOME: process.env.HOME, npm_config_prefix: process.env.npm_config_prefix };
+	const name = process.platform === "win32" ? "claude.exe" : "claude";
+	const binary = path.join(dir, name);
+	const env = { PATH: dir, HOME: dir, USERPROFILE: dir, APPDATA: dir, npm_config_prefix: dir };
+	const names = Object.keys(env);
+	const saved = names.map((name) => [name, process.env[name]] as const);
 	const settings = readSettings();
-	writeSettings({ ...(settings ?? { version: 1 }), claudeCode: { enabled } });
-
-	if (installed) fs.writeFileSync(path.join(dir, "claude"), "#!/bin/sh\n", { mode: 0o755 });
-	process.env.PATH = dir;
-	process.env.HOME = dir;
-	delete process.env.npm_config_prefix;
+	const access = fs.accessSync;
+	const scopedAccess = mock.method(fs, "accessSync", (candidate: fs.PathLike, mode?: number) => {
+		if (mode === fs.constants.X_OK && typeof candidate === "string" && path.basename(candidate) === name && candidate !== binary) {
+			throw Object.assign(new Error("Claude CLI outside the catalogue fixture"), { code: "ENOENT" });
+		}
+		return access(candidate, mode);
+	});
 
 	try {
+		syncBuiltinESMExports();
+		writeSettings({ ...(settings ?? { version: 1 }), claudeCode: { enabled } });
+		Object.assign(process.env, env);
+		if (installed) {
+			// This catalogue boundary discovers the path. Separate runner tests execute a real fixture.
+			fs.writeFileSync(binary, "", { mode: 0o755 });
+		} else {
+			// A machine install outside the fixture's PATH must not leak into this scenario.
+			const fallback = path.join(dir, ".local", "bin", name);
+			fs.mkdirSync(path.dirname(fallback), { recursive: true });
+			fs.writeFileSync(fallback, "", { mode: 0o755 });
+		}
 		fn();
 	} finally {
-		for (const [name, value] of Object.entries(saved)) {
+		scopedAccess.mock.restore();
+		syncBuiltinESMExports();
+		for (const [name, value] of saved) {
 			if (value === undefined) delete process.env[name];
 			else process.env[name] = value;
 		}

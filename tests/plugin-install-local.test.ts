@@ -138,10 +138,16 @@ it("if rollback itself fails, retains and reports the previous dist backup rathe
 }));
 it("the documented npm command builds and installs without a checkout, and build failure prevents installation", () => fixture(({ root, project, directory, installed, write }) => {
 	fs.mkdirSync(path.join(project, "scripts")); fs.copyFileSync(helper, path.join(project, "scripts/install-plugin-local.mjs"));
-	write("source project/package.json", JSON.stringify({ private: true, scripts: { build: 'node -e "process.exit(Number(process.env.FAIL_BUILD || 0))"', "install:local": "npm run build && node scripts/install-plugin-local.mjs" } }));
+	const guide = fs.readFileSync(new URL("../docs/plugin-authoring.md", import.meta.url), "utf8");
+	const recipe = /### Develop outside the plugins directory\r?\n[\s\S]*?```json\r?\n([\s\S]*?)\r?\n\s*```/.exec(guide)?.[1];
+	assert.ok(recipe, "documented npm package scripts");
+	const { scripts } = JSON.parse(recipe) as { scripts: Record<string, string> };
+	write("source project/package.json", JSON.stringify({ private: true, scripts: { ...scripts, build: 'node -e "process.exit(Number(process.env.FAIL_BUILD || 0))"' } }));
 	const npm = process.env.npm_execpath;
 	assert.ok(npm, "test must run under npm");
-	const execute = (fail: string) => spawnSync(process.execPath, [npm, "run", "install:local", "--", directory], { cwd: project, encoding: "utf8", env: { ...process.env, HOME: root, FAIL_BUILD: fail } });
+	// Exercise npm's cmd.exe argument handling even when the outer test uses Git Bash.
+	const shell = process.platform === "win32" ? ["--script-shell", "cmd.exe"] : [];
+	const execute = (fail: string) => spawnSync(process.execPath, [npm, ...shell, "run", "install:local", "--", directory], { cwd: project, encoding: "utf8", env: { ...process.env, HOME: root, FAIL_BUILD: fail } });
 	const failed = execute("1"); assert.equal(failed.status, 1, failed.stderr); unchanged(installed);
 	const success = execute("0"); assert.equal(success.status, 0, success.stderr);
 	assert.match(success.stdout, /Installed:/);

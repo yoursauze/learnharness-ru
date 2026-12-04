@@ -91,14 +91,18 @@ describe("research fetch tools refuse local destinations", () => {
 describe("redirects are checked at every hop", () => {
 	it("an allowed page redirecting to a refused address is stopped before the second request", async () => {
 		const secret = await server("127.0.0.1", (_req, res) => res.end("internal secret"));
-		const bounce = await server("::1", (_req, res) => {
+		const bounceAddress = process.platform === "win32" ? "127.0.0.1" : "::1";
+		const bounce = await server(bounceAddress, (_req, res) => {
 			res.writeHead(302, { location: `http://127.0.0.1:${secret.port}/secret` });
 			res.end();
 		});
-		// Treat ::1 as "public" so the first hop is allowed; 127.0.0.1 stays refused.
-		const agent = createAddressCheckedAgent((address) => address === "::1");
+		// The separate loopback ports force distinct connections. Allow only the first fixture peer.
+		let connections = 0;
+		const agent = createAddressCheckedAgent(address => ++connections === 1 && address === bounceAddress);
 		try {
-			await assert.rejects(safeFetch(`http://[::1]:${bounce.port}/start`, {}, agent), /refusing to connect to a private or local address/);
+			const host = bounceAddress === "::1" ? "[::1]" : bounceAddress;
+			await assert.rejects(safeFetch(`http://${host}:${bounce.port}/start`, {}, agent), /refusing to connect to a private or local address/);
+			assert.equal(connections, 2);
 			assert.equal(bounce.hits, 1);
 			assert.equal(secret.hits, 0);
 		} finally {

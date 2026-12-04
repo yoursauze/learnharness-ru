@@ -756,10 +756,13 @@ test("cwd is an empty temp dir; prompt and mcp config live in a separate private
 	assert.ok(!privateDir.startsWith(call.cwd + sep));
 	assert.equal(dirname(getFlagValue(call.args, "--mcp-config")), privateDir);
 	assert.equal(call.systemPrompt, "You are a tutor.");
-	assert.equal(call.mcpConfigMode, 0o600);
+	// Windows files inherit ACLs from the user's temp directory. stat().mode
+	// exposes POSIX permission bits only where the filesystem supports them.
+	if (process.platform !== "win32") assert.equal(call.mcpConfigMode, 0o600);
 
 	const mcpConfig = JSON.parse(call.mcpConfig) as { mcpServers: Record<string, { url: string }> };
 	assert.match(mcpConfig.mcpServers.learnharness?.url ?? "", /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+	await assertCleanedUp(call);
 });
 
 test("spawns with the model alias, effort, bridge tools, MCP timeout headroom and the caller's HOME", async (t) => {
@@ -1362,9 +1365,21 @@ test("a late MCP compatibility error cannot restore a cancelled worker continuat
 	const retired = getOnlyCall(retiring.calls);
 	let stderr = "";
 	retired.child.stderr.on("data", chunk => { stderr += String(chunk); });
+	// Windows terminates immediately for SIGTERM. Let the fixture run inside
+	// the grace window so this test can still deliver a real late MCP callback.
+	const kill = retired.child.kill.bind(retired.child);
+	const deferWindowsTermination = process.platform === "win32"
+		? t.mock.method(retired.child, "kill", (signal?: NodeJS.Signals | number) =>
+			signal === undefined ? true : kill(signal))
+		: undefined;
 	controller.abort();
 	worker.close();
-	assert.equal(retired.child.killed, true, "retirement has signalled the child");
+	if (deferWindowsTermination) {
+		assert.equal(deferWindowsTermination.mock.callCount(), 1, "retirement requested termination");
+		assert.deepEqual(deferWindowsTermination.mock.calls[0]?.arguments, []);
+	} else {
+		assert.equal(retired.child.killed, true, "retirement has signalled the child");
+	}
 	retired.child.send("send late incompatible call");
 	await assertCleanedUp(retired);
 	assert.match(stderr, /compatibility error: MCP calls must include a unique claudecode\/toolUseId/,
@@ -1394,11 +1409,12 @@ test("output after MCP admission fails continuation instead of silently replayin
 	await assertCleanedUp(getOnlyCall(calls));
 });
 
-test("normal completion escalates termination when the child ignores SIGTERM", async (t) => {
+test("normal completion terminates an uncooperative child on the host platform", async (t) => {
 	const { events, calls } = await runScenario(t, [JSON.stringify({ fake: "ignore-term" }), ...readFixtureLines("text.jsonl"), HOLD]);
 	assert.equal(getLastEvent(events).type, "done");
-	await assertCleanedUp(getOnlyCall(calls));
-	assert.equal(getOnlyCall(calls).child.signalCode, "SIGKILL");
+	const call = getOnlyCall(calls);
+	await assertCleanedUp(call);
+	assert.equal(call.child.signalCode, process.platform === "win32" ? "SIGTERM" : "SIGKILL");
 });
 
 for (const asyncVersionFailure of [false, true]) test(`${asyncVersionFailure ? "an asynchronous version-check" : "a synchronous spawn"} failure removes both temp directories and the bridge`, async () => {

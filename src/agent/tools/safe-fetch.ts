@@ -1,4 +1,4 @@
-import { BlockList, isIP } from "node:net";
+import { BlockList, createConnection, isIP, type Socket } from "node:net";
 import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 
 /**
@@ -64,19 +64,72 @@ export function createAddressCheckedAgent(
 	connectorOptions: Parameters<typeof buildConnector>[0] = {},
 ): Agent {
 	// Optional connector settings let offline tests supply deterministic DNS and
-	// a synthetic TLS CA. Production uses the standard connector unchanged.
+	// a synthetic TLS CA.
 	const connect = buildConnector(connectorOptions);
+	const refusePeer = (socket: Socket, hostname: string) => {
+		const peer = socket.remoteAddress;
+		if (peer && allowed(peer)) return undefined;
+		socket.destroy();
+		return new BlockedAddressError(`refusing to connect to a private or local address (${hostname})`);
+	};
 	return new Agent({
 		connect: (options, callback) => {
+			// On Windows, setting TCP options before connect can leave the peer
+			// address unavailable. Verify it first, then configure the same socket.
+			if (process.platform === "win32" && !options.httpSocket && !connectorOptions.socketPath) {
+				const tls = options.protocol === "https:";
+				const transport = createConnection({
+					...connectorOptions,
+					path: undefined,
+					host: options.hostname,
+					port: Number(options.port || (tls ? 443 : 80)),
+					localAddress: options.localAddress ?? undefined,
+					keepAlive: false,
+					keepAliveInitialDelay: undefined,
+					noDelay: false,
+					timeout: undefined,
+				});
+				const fail = (error: Error) => {
+					transport.destroy();
+					callback(error, null);
+				};
+				const timeout = connectorOptions.timeout ?? 10_000;
+				transport.once("error", fail);
+				transport.setTimeout(timeout, () => transport.destroy(new Error("TCP connection timed out")));
+				transport.once("connect", () => {
+					transport.setTimeout(0);
+					transport.removeListener("error", fail);
+					const refusal = refusePeer(transport, options.hostname);
+					if (refusal) {
+						callback(refusal, null);
+						return;
+					}
+					try {
+						if (!tls) {
+							transport.setNoDelay(true);
+							if (connectorOptions.keepAlive !== false) transport.setKeepAlive(true, connectorOptions.keepAliveInitialDelay ?? 60_000);
+							callback(null, transport);
+							return;
+						}
+						// Undici still verifies the certificate and the original hostname.
+						connect({ ...options, httpSocket: transport }, (...result) => {
+							if (result[0]) transport.destroy();
+							callback(...result);
+						});
+					} catch (error) {
+						fail(error as Error);
+					}
+				});
+				return;
+			}
 			connect(options, (error, socket) => {
 				if (error || !socket) {
 					callback(error ?? new Error("connection failed"), null);
 					return;
 				}
-				const peer = socket.remoteAddress ?? "";
-				if (!peer || !allowed(peer)) {
-					socket.destroy();
-					callback(new BlockedAddressError(`refusing to connect to a private or local address (${options.hostname})`), null);
+				const refusal = refusePeer(socket, options.hostname);
+				if (refusal) {
+					callback(refusal, null);
 					return;
 				}
 				callback(null, socket);

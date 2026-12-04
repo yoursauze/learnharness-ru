@@ -76,6 +76,15 @@ function fixture(run: (root: string) => void) {
 	} finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
+it("checks Markdown links and headings outside code fences in LF and CRLF", () => {
+	const readme = ["# Start", "~~~python", "namespace['square'](3)", "# Not a heading", "~~~", "[Guide](guide.md)", "# Results"];
+	for (const newline of ["\n", "\r\n"]) {
+		const markdown = readme.join(newline);
+		assert.deepEqual([...markdownAnchors(markdown)], ["start", "results"]);
+		assert.deepEqual(markdownProse(markdown).match(/\[[^\]]+\]\(([^)\s]+)\)/g), ["[Guide](guide.md)"]);
+	}
+});
+
 it("produces the complete rooted skill, matching versions, current example layout and no repository-only files", () => fixture(root => {
 	const built = buildPluginAuthoring({ root });
 	assert.deepEqual(built.metadata, { appVersion: "9.8.7", pluginApiVersion: 1, sdkVersion: "1.0.0" });
