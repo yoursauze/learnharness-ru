@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import puppeteer from "puppeteer-core";
+import { boundedSmokeOperation, stopOwnedSmokeServer } from "./lib/owned-smoke-lifetime.mjs";
 import { probeEnv } from "./smoke-demo-runtime.mjs";
 
 const binary = path.resolve(process.argv[2] ?? "dist/win-unpacked/LearnHarness-RU.exe");
@@ -12,10 +13,14 @@ const evidence = process.argv[3] ? path.resolve(process.argv[3]) : undefined;
 const profile = await mkdtemp(path.join(tmpdir(), "lh-ru-desktop-"));
 const env = { ...probeEnv(process.env, profile), LH_PROFILE_DIR: profile };
 delete env.LH_UPDATE_FEED;
+const detached = process.platform !== "win32";
 const child = spawn(binary, ["--remote-debugging-port=0", `--user-data-dir=${profile}`], {
-	cwd: path.dirname(binary), env, windowsHide: true, stdio: "ignore",
+	cwd: path.dirname(binary), env, detached, windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
 });
 let launchError;
+let stderr = "";
+child.stderr.setEncoding("utf8");
+child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-4096); });
 child.once("error", error => { launchError = error; });
 let browser;
 let page;
@@ -24,7 +29,9 @@ async function connect() {
 	const portFile = path.join(profile, "DevToolsActivePort");
 	for (let seconds = 0; seconds < 50; seconds++) {
 		if (launchError) throw launchError;
-		if (child.exitCode !== null) throw new Error(`Desktop exited with ${child.exitCode}`);
+		if (child.exitCode !== null || child.signalCode !== null) {
+			throw new Error(`Desktop exited with ${child.exitCode ?? child.signalCode}`);
+		}
 		const debug = await readFile(portFile, "utf8").catch(() => null);
 		const port = Number(debug?.split("\n")[0]);
 		if (port > 0) return puppeteer.connect({
@@ -42,7 +49,8 @@ try {
 	page = await target.page();
 	assert.ok(page);
 	page.setDefaultTimeout(20_000);
-	await page.waitForSelector('[data-testid="settings-entry"]', { visible: true });
+	const settingsEntry = '[data-testid="settings-entry"]';
+	await page.waitForSelector(settingsEntry, { visible: true });
 	assert.equal(await page.$eval("html", element => element.lang), "ru");
 	assert.match(await page.$eval("body", element => element.innerText), /[А-Яа-яЁё]{4}/);
 	if (evidence) {
@@ -56,9 +64,7 @@ try {
 	assert.match(await page.$eval('[data-testid="setup-key-provider"]', element => element.textContent), /Выберите провайдера/);
 	await page.locator('[data-testid="setup-close"]').click();
 	await page.waitForSelector('[data-testid="setup-dialog"]', { hidden: true });
-	await page.keyboard.down("Control");
-	await page.keyboard.press(",");
-	await page.keyboard.up("Control");
+	await page.locator(settingsEntry).click();
 	const providers = '[data-testid="settings-nav-keys"]';
 	await page.waitForSelector(providers, { visible: true });
 	assert.equal((await page.$eval(providers, element => element.textContent)).trim(), "Провайдеры");
@@ -74,11 +80,23 @@ try {
 	assert.equal(settings?.dictation?.language, undefined, "Clean profile already had a stored dictation language");
 	console.log("[smoke-ru-desktop] first launch and provider setup in Russian; default dictation: Русский on an empty profile");
 } catch (error) {
-	if (page && evidence) await page.screenshot({ path: path.join(evidence, "failure.png") }).catch(() => {});
+	if (page && evidence) {
+		await boundedSmokeOperation(() => page.screenshot({ path: path.join(evidence, "failure.png") }), 3000, undefined);
+	}
 	const log = await readFile(path.join(profile, "logs", "main.log"), "utf8").catch(() => "");
 	if (log) console.error(log.split(/\r?\n/).slice(-12).join("\n"));
+	if (stderr.trim()) console.error(stderr.trim());
 	throw error;
 } finally {
-	await browser?.close().catch(() => {});
-	if (child.exitCode === null) child.kill();
+	try {
+		if (browser) {
+			await boundedSmokeOperation(() => browser.close(), 3000, undefined);
+			if (browser.connected) await browser.disconnect();
+		}
+	} finally {
+		child.stderr.destroy();
+		// AppImage extract-and-run may leave Electron alive after its wrapper exits.
+		if (detached && child.pid) await stopOwnedSmokeServer(child);
+		else if (!detached && child.exitCode === null && child.signalCode === null) child.kill();
+	}
 }

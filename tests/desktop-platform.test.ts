@@ -288,18 +288,27 @@ describe("desktop packaging policy", () => {
 		assert.equal(config.publish, null);
 	});
 
-	it("deb has public maintainer metadata and a matching desktop identity", () => {
+	it("keeps the Russian macOS locale and requires notarization for the release configuration", () => {
+		assert.ok(config.mac.electronLanguages.includes("ru"));
+		assert.match(config.mac.extendInfo.NSMicrophoneUsageDescription, /микрофон/i);
+		assert.equal(config.mac.hardenedRuntime, true);
+		assert.equal(config.mac.notarize, true);
+	});
+
+	it("deb has public maintainer metadata and a separate RU desktop identity", () => {
 		const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 		assert.equal(pkg.author.name, "Amos Blomqvist");
 		assert.equal(pkg.author.email, "255718537+amosblomqvist@users.noreply.github.com");
 		assert.equal(pkg.homepage, "https://github.com/amosblomqvist/learnharness");
-		assert.equal(pkg.desktopName, "learnharness.desktop");
+		assert.equal(config.linux.executableName, "learnharness-ru");
+		assert.equal(config.deb.packageName, "learnharness-ru");
+		assert.equal(pkg.desktopName, "learnharness-ru.desktop");
 	});
 });
 
 describe("workflow action versions", () => {
 	type Step = { uses?: string; with?: Record<string, unknown> };
-	type Workflow = { jobs: Record<string, { steps: Step[] }> };
+	type Workflow = { jobs: Record<string, { steps?: Step[] }> };
 	const yaml = require("js-yaml") as { load(source: string): Workflow };
 
 	for (const filename of ["ci.yml", "release-ru-windows.yml"]) {
@@ -311,7 +320,7 @@ describe("workflow action versions", () => {
 			}
 			const observed = new Set<string>();
 			for (const job of Object.values(workflow.jobs)) {
-				for (const step of job.steps) {
+				for (const step of job.steps ?? []) {
 					if (!step.uses) continue;
 					assert.ok(expected.includes(step.uses), `unexpected Action reference: ${step.uses}`);
 					observed.add(step.uses);
@@ -338,8 +347,9 @@ describe("desktop release workflow", () => {
 		permissions: Record<string, string>;
 		concurrency: { group: string; "cancel-in-progress": boolean };
 		jobs: Record<string, {
-			if?: string; needs?: string; steps: Step[]; "runs-on"?: string; permissions?: Record<string, string>;
-			strategy?: { matrix: { include: { os: string; platform: string }[] } };
+			if?: string; needs?: string | string[]; uses?: string; steps: Step[];
+			"runs-on"?: string; permissions?: Record<string, string>;
+			strategy?: { matrix: { include: { os: string; platform: string; target?: string }[] } };
 		}>;
 	};
 	const yaml = require("js-yaml") as { load(source: string): Workflow };
@@ -347,22 +357,28 @@ describe("desktop release workflow", () => {
 	const ci = yaml.load(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
 	const draft = workflow.jobs["prepare-draft"];
 	const packaging = workflow.jobs.package;
+	const unixPackaging = workflow.jobs["package-unix"];
+	const source = workflow.jobs.source;
 	const standalone = ci.jobs.standalone;
-	assert.ok(draft && packaging && standalone, "the release and standalone jobs are present");
+	assert.ok(draft && packaging && unixPackaging && source && standalone, "the release and standalone jobs are present");
 
-	it("packages Windows x64 on manual dispatch, with a tag required only for a draft", () => {
+	it("verifies the source tag before any release packaging and only writes to create a draft", () => {
 		assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
 		assert.deepEqual(workflow.permissions, { contents: "read" });
+		assert.equal(packaging.needs, "source");
+		assert.equal(unixPackaging.needs, "source");
 		assert.equal(packaging["runs-on"], "windows-2025");
-		assert.equal(draft.needs, "package");
+		assert.deepEqual(draft.needs, ["ci", "package", "package-unix"]);
 		assert.equal(draft.if, "inputs.release_tag != ''");
 		assert.deepEqual(draft.permissions, { contents: "write" });
-		assert.equal(workflow.concurrency.group, "release-ru-windows-${{ github.ref }}");
+		assert.equal(workflow.concurrency.group, "release-ru-desktop-${{ github.ref }}");
 		assert.equal(workflow.concurrency["cancel-in-progress"], false);
-		const tagCheck = packaging.steps.find(step => step.run?.includes("git rev-parse --verify"));
+		const tagCheck = source.steps.find(step => step.run?.includes("git rev-parse --verify"));
 		assert.equal(tagCheck?.if, "inputs.release_tag != ''");
-		assert.match(tagCheck?.run ?? "", /\$tagCommit -cne \$env:GITHUB_SHA/);
+		assert.match(tagCheck?.run ?? "", /test "\$RELEASE_TAG" = "v\$version"[\s\S]*test "\$tag_commit" = "\$GITHUB_SHA"/);
 		assert.ok(packaging.steps.some(step => step.run === "npx.cmd --no-install electron-builder --win --x64 --publish never"));
+		assert.ok(Object.hasOwn(ci.on, "workflow_call"));
+		assert.equal(workflow.jobs.ci?.uses, "./.github/workflows/ci.yml");
 	});
 
 	it("retains native coverage on all CI platforms and checks the Windows release bundle", () => {
@@ -380,18 +396,49 @@ describe("desktop release workflow", () => {
 		assert.ok(packaging.steps.some(step => step.run?.includes("scripts/smoke-ru-desktop.mjs")));
 	});
 
-	it("verifies the installer checksum and tag before attaching the two release files to a draft", () => {
+	it("packages the two Unix targets and confines macOS signing credentials to tagged runs", () => {
+		assert.deepEqual(unixPackaging.strategy?.matrix.include, [
+			{ os: "ubuntu-24.04", platform: "linux-x64", target: "linux" },
+			{ os: "macos-26", platform: "mac-arm64", target: "mac" },
+		]);
+		const linux = unixPackaging.steps.find(step => step.run?.includes("electron-builder --linux"));
+		const preview = unixPackaging.steps.find(step => step.run?.includes("mac.notarize=false"));
+		const signed = unixPackaging.steps.find(step => step.run?.includes("forceCodeSigning=true"));
+		const smoke = unixPackaging.steps.find(step => step.run?.includes("scripts/smoke-ru-package.sh"));
+		assert.equal(linux?.if, "matrix.target == 'linux'");
+		assert.match(linux?.run ?? "", /--linux --x64 --publish never/);
+		assert.equal(preview?.if, "matrix.target == 'mac' && inputs.release_tag == ''");
+		assert.match(preview?.run ?? "", /--mac --arm64 --publish never/);
+		assert.equal(signed?.if, "matrix.target == 'mac' && inputs.release_tag != ''");
+		assert.match(signed?.run ?? "", /-c\.dmg\.sign=true[\s\S]*notarytool submit[\s\S]*stapler staple/);
+		assert.deepEqual(Object.keys(signed?.env ?? {}).sort(), [
+			"APPLE_APP_SPECIFIC_PASSWORD", "APPLE_ID", "APPLE_TEAM_ID", "CSC_KEY_PASSWORD", "CSC_LINK",
+		]);
+		assert.equal(smoke?.env?.LH_MAC_SIGNED, "${{ inputs.release_tag != '' && '1' || '0' }}");
+		assert.match(smoke?.run ?? "", /"\$PACKAGE_TARGET"/);
+	});
+
+	it("verifies the checksums and tag before creating a draft with all release files", () => {
 		const upload = packaging.steps.find(step => step.uses === "actions/upload-artifact@v7");
-		const download = draft.steps.find(step => step.uses === "actions/download-artifact@v8");
+		const uploadUnix = unixPackaging.steps.find(step => step.uses === "actions/upload-artifact@v7");
 		assert.equal(upload?.with?.name, "learnharness-ru-windows-x64");
-		assert.equal(download?.with?.name, upload?.with?.name);
 		assert.deepEqual(String(upload?.with?.path).trim().split(/\r?\n/), [
 			"dist/release/LearnHarness-RU-x64-setup.exe",
 			"dist/release/SHA256SUMS.txt",
 		]);
-		const command = draft.steps.find(step => step.run?.includes("gh release create"));
-		assert.match(command?.run ?? "", /sha256sum --check SHA256SUMS\.txt[\s\S]*test "\$tag_commit" = "\$GITHUB_SHA"[\s\S]*gh release create/);
-		assert.match(command?.run ?? "", /gh release create "\$RELEASE_TAG" LearnHarness-RU-x64-setup\.exe SHA256SUMS\.txt/);
-		assert.match(command?.run ?? "", /--verify-tag --draft/);
+		assert.equal(uploadUnix?.with?.name, "learnharness-ru-${{ matrix.platform }}");
+		assert.equal(uploadUnix?.with?.["if-no-files-found"], "error");
+		assert.ok(draft.steps.some(step => step.uses === "actions/download-artifact@v8"));
+		const command = draft.steps.find(step => step.run?.includes("gh release create"))?.run ?? "";
+		const files = command.match(/^files=\(\n([\s\S]+?)^\)/m)?.[1]?.trim().split(/\s+/);
+		assert.deepEqual(files, [
+			"LearnHarness-RU-x64-setup.exe",
+			"LearnHarness-RU-linux-x64.AppImage",
+			"LearnHarness-RU-linux-x64.deb",
+			"LearnHarness-RU-mac-arm64.dmg",
+		]);
+		assert.match(command, /sha256sum "\$\{files\[@\]\}" > SHA256SUMS\.txt[\s\S]*sha256sum --check SHA256SUMS\.txt[\s\S]*test "\$tag_commit" = "\$GITHUB_SHA"[\s\S]*gh release create/);
+		assert.match(command, /gh release create "\$RELEASE_TAG" "\$\{files\[@\]\}" SHA256SUMS\.txt/);
+		assert.match(command, /--verify-tag --draft/);
 	});
 });

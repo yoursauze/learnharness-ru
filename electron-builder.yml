@@ -118,25 +118,19 @@ mac:
     - target: zip
       arch:
         - arm64
-  # Locale trim (payload wave, 2026-09-24): English-only app — cuts
-  # every non-en .lproj from the frameworks (the STT/mic entitlements
-  # don't depend on locales). Revisit only if localization ever lands.
+  # Keep the Russian Chromium resources and the English fallback.
   electronLanguages:
+    - ru
     - en
   category: public.app-category.education
   # Laid for the STT milestone (researcher-verified): the TCC mic prompt
   # reads this string; macOS asks regardless of Electron's own handlers.
   extendInfo:
-    NSMicrophoneUsageDescription: "LearnHarness uses the microphone only for speech-to-text input into your sessions."
+    NSMicrophoneUsageDescription: "LearnHarness RU использует микрофон только для преобразования речи в текст во время учебных сессий."
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
-  # Signing + notarization (flipped 2026-10-08): identity auto-detects the
-  # Developer ID Application certificate from the login keychain;
-  # notarize: true makes electron-builder sign → submit to Apple's notary
-  # service → staple the ticket, all inside this one build (credentials
-  # via the LH_NOTARY keychain profile, env baked into desktop:dist).
-  # Adds minutes per build (Apple's scan queue). Verification battery:
-  # codesign --verify --deep / spctl --assess / stapler validate.
+  # For tagged packages CI supplies its Developer ID and Apple notarization
+  # credentials. The preview workflow overrides signing and notarization.
   notarize: true
 dmg:
   title: "${productName} ${version}"
@@ -176,6 +170,7 @@ nsis:
     - ru_RU
   language: "1049"
 linux:
+  executableName: learnharness-ru
   icon: build/icon.png
   target:
     - target: AppImage
@@ -188,8 +183,12 @@ linux:
   category: Education
   # Match Electron's app_id/WM_CLASS to the installed desktop launcher.
   syncDesktopName: true
-  # Both targets update via electron-updater 6.8.9. AppImage replaces its
-  # own file; deb uses dpkg/apt and may request administrator permission.
+deb:
+  # Let the Russian edition coexist with the upstream learnharness package.
+  packageName: learnharness-ru
+toolsets:
+  # Static runtime for distributions that no longer ship libfuse2.
+  appimage: "1.0.3"
 # This distribution can be installed from a GitHub Release without reading an
 # updater feed. Enable updates once the fork has its own update channel.
 publish: null

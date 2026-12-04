@@ -1,10 +1,10 @@
-# Сборка и выпуск LearnHarness RU для Windows
+# Сборка и выпуск LearnHarness RU
 
-Поставку для Windows x64 собираем на Windows с Node.js 26. Установщик NSIS работает в один клик, устанавливает приложение для текущего пользователя и открывает его после установки. Сборка выпускается без подписи, поэтому Windows может показать предупреждение SmartScreen о неизвестном издателе.
+Пакеты собираются с Node.js 26 на целевой платформе. Windows x64 получает установщик NSIS, Linux x64 — AppImage и `.deb`, macOS на Apple Silicon — образ `.dmg`. Next.js подбирает нативные зависимости под систему сборки. Во всех пакетах находится текст [лицензии AGPL-3.0](../LICENSE) в каталоге ресурсов под именем `licenses/AGPL-3.0.txt`. [Настройки упаковки](../electron-builder.yml)
 
 ## Сборка из исходников
 
-Запустите команды из корня репозитория в PowerShell.
+На Windows запустите команды из корня репозитория в PowerShell.
 
 ```powershell
 npm.cmd ci
@@ -16,24 +16,44 @@ node scripts/smoke-server.mjs --electron --isolated
 npx.cmd --no-install electron-builder --win --x64 --publish never
 ```
 
-Установщик появится в `dist/LearnHarness-RU-<версия>-x64-setup.exe`, а распакованный вариант для проверки — в `dist/win-unpacked/LearnHarness-RU.exe`. Next.js подбирает нативные зависимости под систему сборки, поэтому здесь нужен запуск команд на Windows. Для упаковки используются [electron-builder.yml](../electron-builder.yml) и исходники под AGPL-3.0. Текст лицензии устанавливается в `resources/licenses/AGPL-3.0.txt`.
+Установщик появится в `dist/LearnHarness-RU-<версия>-x64-setup.exe`, а распакованный вариант — в `dist/win-unpacked/LearnHarness-RU.exe`. Windows может показать предупреждение SmartScreen, поскольку установщик не подписан.
+
+На Linux и macOS подготовьте приложение теми же командами из Bash.
+
+```bash
+npm ci
+npm run plugins:setup
+npm run build
+node scripts/smoke-provider-runtime.mjs
+node scripts/build-server.mjs
+```
+
+Для Linux x64 выполните `npx --no-install electron-builder --linux --x64 --publish never`. На macOS для иконки нужен Xcode 26 или новее. Тестовый пакет для Apple Silicon собирается с локальной подписью.
+
+```bash
+npx --no-install electron-builder --mac --arm64 --publish never \
+  -c.mac.identity=- -c.mac.hardenedRuntime=false \
+  -c.mac.notarize=false -c.mac.timestamp=none
+```
 
 ## Проверки
 
-[Windows workflow](../.github/workflows/release-ru-windows.yml) запускает целевые тесты локализации, настройки, обучения и нативных средств отображения. Затем тот же `.exe` устанавливается в отдельный каталог одноразового Windows runner. Проверка [первого запуска](../scripts/smoke-ru-desktop.mjs) открывает мастер настройки и проверяет русский язык диктовки в чистом профиле. Для установщика формируется `SHA256SUMS.txt`.
+[Workflow настольного выпуска](../.github/workflows/release-ru-windows.yml) запускает [CI](../.github/workflows/ci.yml) и собирает пакеты на трёх системах. Windows проверяет изолированный сервер Electron и устанавливает `.exe` в отдельный каталог. Linux устанавливает `.deb` и запускает AppImage. macOS подключает `.dmg` и запускает скопированное приложение. Для подписанной сборки macOS проверяются подпись и билет нотарификации приложения и образа, а также оценка Gatekeeper для приложения. [Проверка первого запуска](../scripts/smoke-ru-desktop.mjs) открывает мастер настройки и проверяет русский язык диктовки в чистом профиле.
 
-Для проверки первого запуска откройте установщик в чистой учётной записи Windows или тестовой виртуальной машине с английским системным языком. Проверьте русский текст в установщике, на первом экране приложения, в боковой панели, в окне урока и в меню окна (клавиша Alt). В настройках «Провайдеры → Диктовка» должен быть выбран русский. Для фактического распознавания речи нужен собственный [ключ Deepgram](getting-started.md#dictation).
+Для ручной проверки откройте пакет в чистой учётной записи или тестовой виртуальной машине с английским системным языком. Проверьте русский текст на первом экране, в боковой панели, в окне урока и в меню приложения. В настройках «Провайдеры → Диктовка» должен быть выбран русский. Для фактического распознавания речи нужен собственный [ключ Deepgram](getting-started.md#dictation).
 
-Контрольную сумму скачанного установщика можно сверить командой PowerShell.
+Сверяйте контрольную сумму скачанного файла с `SHA256SUMS.txt` из того же релиза. На Windows можно использовать PowerShell.
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath 'LearnHarness-RU-x64-setup.exe'
 ```
 
+На Linux выполните `sha256sum LearnHarness-RU-linux-x64.AppImage`, на macOS — `shasum -a 256 LearnHarness-RU-mac-arm64.dmg`. Если скачали `.deb`, подставьте его имя вместо AppImage.
+
 ## GitHub Releases
 
-1. Запустите **LearnHarness RU — Windows x64** вручную во вкладке Actions. При пустом `release_tag` файлы доступны в артефакте `learnharness-ru-windows-x64`.
-2. Для черновика релиза создайте тег `v<версия из package.json>` на выбранной ревизии и укажите его в `release_tag` при запуске workflow. Workflow сверит ревизию, запустит проверки и при успехе добавит `.exe` и `SHA256SUMS.txt` к новому черновику релиза.
-3. Перед публикацией проверьте файлы, ссылку на полные исходники по этому тегу и [лицензию](../LICENSE). Публикация черновика выполняется вручную во вкладке Releases. Во всех выпусках файл называется `LearnHarness-RU-x64-setup.exe`, чтобы кнопка скачивания в README всегда вела на актуальную сборку.
+1. Запустите **LearnHarness RU — desktop packages** вручную во вкладке Actions. Для проверки ветки оставьте `release_tag` пустым. Пакеты доступны в артефактах `learnharness-ru-windows-x64`, `learnharness-ru-linux-x64` и `learnharness-ru-mac-arm64` после успешной проверки соответствующей платформы. В этом режиме пакет macOS использует локальную подпись, а черновик релиза не создаётся.
+2. Для черновика создайте тег `v<версия из package.json>` на выбранной ревизии. Запустите workflow на этой ревизии и укажите тег в `release_tag`. Workflow сначала сверит исходники с тегом. Для подписи и нотарификации macOS ему нужны GitHub Actions secrets `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` и `APPLE_TEAM_ID`. [Настройка нотарификации в electron-builder](https://www.electron.build/v26/docs/notarization/#notarization-in-github-actions)
+3. После успешного CI и трёх заданий упаковки workflow создаёт один черновик с четырьмя файлами и `SHA256SUMS.txt`. Проверьте состав черновика, контрольные суммы и ссылку на полные исходники по тегу. Публикация выполняется вручную во вкладке Releases.
 
-В текущей упаковке автообновления отключены. Новую версию можно установить поверх предыдущей сборки LearnHarness RU обычным установщиком из релиза.
+В релизе используются постоянные имена файлов `LearnHarness-RU-x64-setup.exe`, `LearnHarness-RU-linux-x64.AppImage`, `LearnHarness-RU-linux-x64.deb` и `LearnHarness-RU-mac-arm64.dmg`. При выходе новой версии скачайте свежий пакет с GitHub Releases и обновите приложение тем же способом, которым его установили.

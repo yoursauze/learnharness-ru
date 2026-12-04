@@ -1,10 +1,10 @@
-name: LearnHarness RU — Windows x64
+name: LearnHarness RU — desktop packages
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing v<version> tag at this revision. Leave empty to build an artifact only.
+        description: Existing v<version> tag at this revision. Leave empty to verify preview packages.
         required: false
         type: string
 
@@ -12,11 +12,36 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-ru-windows-${{ github.ref }}
+  group: release-ru-desktop-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        if: inputs.release_tag != ''
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the requested source tag
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er .version package.json)
+          test "$RELEASE_TAG" = "v$version"
+          tag_commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          test "$tag_commit" = "$GITHUB_SHA"
+
+  ci:
+    needs: source
+    uses: ./.github/workflows/ci.yml
+
   package:
+    needs: source
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -27,23 +52,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
           cache: npm
-      - name: Verify the requested source tag
-        if: inputs.release_tag != ''
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          $version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).version
-          if ($env:RELEASE_TAG -cne "v$version") { throw "Expected tag v$version." }
-          $tagCommit = git rev-parse --verify "refs/tags/$env:RELEASE_TAG^{commit}"
-          if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $env:GITHUB_SHA) {
-            throw 'The tag must exist and point at this workflow revision.'
-          }
       - run: npm.cmd ci
       - run: npm.cmd run plugins:setup
       - name: Test localization, setup, and learning on Windows
@@ -110,10 +123,103 @@ jobs:
             dist/release/LearnHarness-RU-x64-setup.exe
             dist/release/SHA256SUMS.txt
 
+  package-unix:
+    name: Package (${{ matrix.platform }})
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+            target: linux
+          - os: macos-26
+            platform: mac-arm64
+            target: mac
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+      - run: npm run plugins:setup
+      - run: npm run build
+      - run: node scripts/smoke-provider-runtime.mjs
+      - run: node scripts/build-server.mjs
+      - name: Prepare Linux package tools
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth fakeroot dpkg-dev
+      - name: Build Linux packages
+        if: matrix.target == 'linux'
+        run: npx --no-install electron-builder --linux --x64 --publish never
+      - name: Check Xcode for the app icon
+        if: matrix.target == 'mac'
+        run: |
+          xcodebuild -version
+          xcrun actool --version
+      - name: Build an ad-hoc macOS preview
+        if: matrix.target == 'mac' && inputs.release_tag == ''
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: >-
+          npx --no-install electron-builder --mac --arm64 --publish never
+          -c.mac.identity=- -c.mac.hardenedRuntime=false
+          -c.mac.notarize=false -c.mac.timestamp=none
+      - name: Build, sign and notarize the macOS release package
+        if: matrix.target == 'mac' && inputs.release_tag != ''
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing macOS signing or notarization configuration: $name"
+              exit 1
+            fi
+          done
+          npx --no-install electron-builder --mac --arm64 --publish never -c.forceCodeSigning=true -c.dmg.sign=true
+          shopt -s nullglob
+          images=(dist/*.dmg)
+          test "${#images[@]}" -eq 1
+          xcrun notarytool submit "${images[0]}" --wait \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID"
+          xcrun stapler staple "${images[0]}"
+      - name: Install and verify the resulting packages
+        env:
+          LH_MAC_SIGNED: ${{ inputs.release_tag != '' && '1' || '0' }}
+          PACKAGE_TARGET: ${{ matrix.target }}
+        run: bash scripts/smoke-ru-package.sh "$PACKAGE_TARGET"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: learnharness-ru-${{ matrix.platform }}
+          if-no-files-found: error
+          path: dist/release/*
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: learnharness-ru-evidence-${{ matrix.platform }}
+          if-no-files-found: ignore
+          path: dist/release-evidence/
+
   prepare-draft:
     if: inputs.release_tag != ''
-    needs: package
-    runs-on: ubuntu-latest
+    needs: [ci, package, package-unix]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
@@ -121,18 +227,39 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: learnharness-ru-windows-x64
-          path: release-files
+          path: artifacts/windows
+      - uses: actions/download-artifact@v8
+        with:
+          name: learnharness-ru-linux-x64
+          path: artifacts/linux
+      - uses: actions/download-artifact@v8
+        with:
+          name: learnharness-ru-mac-arm64
+          path: artifacts/mac
       - name: Create a draft for the verified tag
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
+          mkdir release-files
+          (cd artifacts/windows && sha256sum --check SHA256SUMS.txt)
+          cp artifacts/windows/LearnHarness-RU-x64-setup.exe release-files/
+          cp artifacts/linux/LearnHarness-RU-linux-x64.{AppImage,deb} release-files/
+          cp artifacts/mac/LearnHarness-RU-mac-arm64.dmg release-files/
           cd release-files
+          files=(
+            LearnHarness-RU-x64-setup.exe
+            LearnHarness-RU-linux-x64.AppImage
+            LearnHarness-RU-linux-x64.deb
+            LearnHarness-RU-mac-arm64.dmg
+          )
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
           tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)
           test "$tag_commit" = "$GITHUB_SHA"
-          gh release create "$RELEASE_TAG" LearnHarness-RU-x64-setup.exe SHA256SUMS.txt \
+          gh release create "$RELEASE_TAG" "${files[@]}" SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "LearnHarness RU $RELEASE_TAG" \
-            --notes "Неофициальная русская сборка Windows x64. [Исходники этой сборки]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$RELEASE_TAG) доступны под AGPL-3.0."
+            --notes "Неофициальная русская сборка для Windows x64, Linux x64 и macOS Apple Silicon. [Исходники этой сборки]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$RELEASE_TAG) доступны под AGPL-3.0."
