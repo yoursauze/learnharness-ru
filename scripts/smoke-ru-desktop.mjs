@@ -13,7 +13,8 @@ const evidence = process.argv[3] ? path.resolve(process.argv[3]) : undefined;
 const profile = await mkdtemp(path.join(tmpdir(), "lh-ru-desktop-"));
 const env = { ...probeEnv(process.env, profile), LH_PROFILE_DIR: profile };
 delete env.LH_UPDATE_FEED;
-const detached = process.platform !== "win32";
+// AppImage extract-and-run can outlive its wrapper. macOS and Windows start Electron directly.
+const detached = process.platform === "linux";
 const child = spawn(binary, ["--remote-debugging-port=0", `--user-data-dir=${profile}`], {
 	cwd: path.dirname(binary), env, detached, windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
 });
